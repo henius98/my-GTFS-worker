@@ -318,7 +318,7 @@ async fn d1_client_daily_budget_lifecycle_refunds_exact_unused_capacity_in_sqlit
   let staging_table = SchemaCatalog::staging_table_name("stops");
   let create_sql = SchemaCatalog::staging_create_sql("ktmb", "stops").ok_or("missing ktmb stops staging DDL")?;
   client.prepare_staging("db-ktmb", &[], &[StagingTableSetup { file: "stops.txt", crc: "crc-1", table_name: "stops", create_sql }]).await?;
-  let insert_sql = SchemaCatalog::positional_insert_sql(&staging_table, &["stop_id", "stop_name"], SchemaCatalog::primary_keys("ktmb", "stops"));
+  let insert_sql = SchemaCatalog::positional_insert_sql(&staging_table, &["stop_id", "stop_name"]);
   let batch = D1Query { sql: &insert_sql, params: vec![serde_json::Value::String(r#"[["S1","Alpha"],["S2","Beta"]]"#.to_owned())] };
   let usage = client.execute_import_batch("db-ktmb", &[batch], 4).await?;
   assert_eq!(usage.rows_written, 2);
@@ -344,7 +344,7 @@ async fn d1_client_enforces_utc_window_cutoffs_against_real_sqlite() -> CheckRes
   let create_sql = SchemaCatalog::staging_create_sql("ktmb", "stops").ok_or("missing ktmb stops staging DDL")?;
   client.prepare_staging("db-ktmb", &[], &[StagingTableSetup { file: "stops.txt", crc: "crc-1", table_name: "stops", create_sql }]).await?;
 
-  let insert_sql = SchemaCatalog::positional_insert_sql(&staging_table, &["stop_id", "stop_name"], SchemaCatalog::primary_keys("ktmb", "stops"));
+  let insert_sql = SchemaCatalog::positional_insert_sql(&staging_table, &["stop_id", "stop_name"]);
   let batch = D1Query { sql: &insert_sql, params: vec![serde_json::Value::String(r#"[["S1","Alpha"]]"#.to_owned())] };
 
   // At 23:58:00 UTC, data writes stop while checkpoint persistence remains allowed.

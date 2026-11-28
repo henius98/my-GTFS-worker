@@ -22,7 +22,7 @@ The application is a Cargo Workspace containing three crates:
 - `providers.toml` is the absolute source of truth.
 - Do not edit `wrangler.toml` directly, it is auto-generated.
 - **Schema Modifications**: Both `importer/build.rs` and `worker/build.rs` parse `migrations/<provider>/0_gtfs_schema.sql` at **compile time** via `scripts/schema_parser.rs`. To add a new table or column, agents MUST do both:
-  1. Update `migrations/<provider>/0_gtfs_schema.sql` so the importer compiles the CSV columns, primary keys, staging table DDL, and base schema, and the worker validates `/data` and `/map` columns.
+  1. Update `migrations/<provider>/0_gtfs_schema.sql` so the importer compiles the CSV columns, staging table DDL, and base schema, and the worker validates `/data` and `/map` columns.
   2. Create a _new_ D1 migration file (`npx wrangler d1 migrations create DB_<PROVIDER> <name>`) to actually execute the `ALTER TABLE` or table recreation in production, as D1 ignores modifications to already-applied migrations.
 
 ## 4. Architectural Patterns & Concurrency

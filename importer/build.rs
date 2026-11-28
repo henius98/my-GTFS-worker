@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 #[path = "../scripts/schema_parser.rs"]
 mod schema_parser;
-use schema_parser::{STAGING_TABLE_SUFFIX, parse_schema_and_primary_keys, parse_staging_create_statements, parse_staging_writes_per_row, split_sql_statements};
+use schema_parser::{STAGING_TABLE_SUFFIX, parse_schema_str, parse_staging_create_statements, parse_staging_writes_per_row, split_sql_statements};
 
 fn migration_sort_key(path: &Path) -> (u64, String) {
   let name = path.file_name().and_then(|value| value.to_str()).unwrap_or_default().to_owned();
@@ -32,7 +32,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   provider_dirs.sort();
 
   let mut generated_code = String::from("match provider_name {\n");
-  let mut keys_code = String::from("match (provider_name, table_name) {\n");
   let mut staging_sql_code = String::from("match (provider_name, table_name) {\n");
   let mut staging_writes_code = String::from("match (provider_name, table_name) {\n");
   let mut base_sql_code = String::from("match provider_name {\n");
@@ -45,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let schema_path = path.join("0_gtfs_schema.sql");
     if schema_path.exists() {
       let sql = fs::read_to_string(&schema_path)?;
-      let (schemas, primary_keys) = parse_schema_and_primary_keys(&sql);
+      let schemas = parse_schema_str(&sql);
 
       generated_code.push_str(&format!("  {provider_name:?} => Some(&[\n"));
       for (table, cols) in schemas {
@@ -57,11 +56,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         generated_code.push_str("    ]),\n");
       }
       generated_code.push_str("  ]),\n");
-
-      for (table_name, keys) in primary_keys {
-        let lower = table_name.to_ascii_lowercase();
-        keys_code.push_str(&format!("  ({provider_name:?}, {lower:?}) => &{keys:?},\n"));
-      }
 
       for (table_name, create_sql) in parse_staging_create_statements(&sql, STAGING_TABLE_SUFFIX) {
         let lower = table_name.to_ascii_lowercase();
@@ -101,14 +95,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   }
 
   generated_code.push_str("  _ => None,\n}\n");
-  keys_code.push_str("  _ => &[],\n}\n");
   staging_sql_code.push_str("  _ => None,\n}\n");
   staging_writes_code.push_str("  _ => 2,\n}\n");
   base_sql_code.push_str("  _ => None,\n}\n");
   migrations_sql_code.push_str("  _ => None,\n}\n");
 
   fs::write(out_dir.join("schemas.rs"), generated_code)?;
-  fs::write(out_dir.join("primary_keys.rs"), keys_code)?;
   fs::write(out_dir.join("staging_schema_sql.rs"), staging_sql_code)?;
   fs::write(out_dir.join("staging_writes_per_row.rs"), staging_writes_code)?;
   fs::write(out_dir.join("staging_suffix.rs"), format!("{STAGING_TABLE_SUFFIX:?}"))?;

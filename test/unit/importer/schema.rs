@@ -1,34 +1,17 @@
 use super::*;
 
 #[test]
-fn positional_sql_quotes_identifiers() {
+fn positional_sql_quotes_identifiers_and_ignores_conflicts() {
   assert_eq!(
-    SchemaCatalog::positional_insert_sql("stop\"times", &["trip\"id", "stop_sequence"], &["trip\"id"]),
-    "INSERT INTO \"stop\"\"times\" (\"trip\"\"id\", \"stop_sequence\") SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?) WHERE TRUE ON CONFLICT DO UPDATE SET \"stop_sequence\" = excluded.\"stop_sequence\" WHERE \"stop\"\"times\".\"stop_sequence\" IS NOT excluded.\"stop_sequence\""
+    SchemaCatalog::positional_insert_sql("stop\"times", &["trip\"id", "stop_sequence"]),
+    "INSERT INTO \"stop\"\"times\" (\"trip\"\"id\", \"stop_sequence\") SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?) WHERE TRUE ON CONFLICT DO NOTHING"
   );
-}
-
-#[test]
-fn upserts_preserve_primary_keys_and_skip_key_only_conflicts() {
-  let keys = SchemaCatalog::primary_keys("ktmb", "stop_times");
-  assert_eq!(keys, &["trip_id", "stop_id", "stop_sequence"]);
-  let sql = SchemaCatalog::positional_insert_sql("stop_times", &["stop_id", "trip_id", "stop_sequence", "arrival_time"], keys);
-  let update = sql.split_once("DO UPDATE SET").map(|(_, update)| update).unwrap_or_default();
-  assert!(update.contains("\"arrival_time\" = excluded.\"arrival_time\""));
-  assert!(!update.contains("\"trip_id\""));
-  assert!(!update.contains("\"stop_id\""));
-  assert!(!update.contains("\"stop_sequence\""));
-  assert!(SchemaCatalog::positional_insert_sql("stop_times", keys, keys).ends_with("DO NOTHING"));
-  assert_eq!(SchemaCatalog::primary_keys("mybas-johor", "areas"), &["area_id"]);
-  assert_eq!(SchemaCatalog::primary_keys("ktmb", "trips"), &["route_id", "service_id", "trip_id"]);
-  assert_eq!(SchemaCatalog::primary_keys("mybas-johor", "fare_leg_rules"), &["leg_group_id", "from_area_id", "to_area_id", "fare_product_id"]);
-  assert_eq!(SchemaCatalog::primary_keys("rapid-bus-mrtfeeder", "agency"), &["id"]);
 }
 
 #[test]
 fn plan_table_import_projects_matching_headers_and_targets_staging_table() {
   let headers = csv::StringRecord::from(vec!["\u{feff}stop_id", " extra_col ", "arrival_time ", "trip_id", "stop_sequence"]);
-  let plan = SchemaCatalog::plan_table_import("ktmb", "stop_times", &["stop_id", "trip_id", "stop_sequence", "arrival_time", "missing_col"], &headers);
+  let plan = SchemaCatalog::plan_table_import("stop_times", &["stop_id", "trip_id", "stop_sequence", "arrival_time", "missing_col"], &headers);
   assert!(plan.is_some());
   let Some(plan) = plan else {
     return;
@@ -43,10 +26,10 @@ fn plan_table_import_projects_matching_headers_and_targets_staging_table() {
     ]
   );
   assert!(plan.insert_sql.starts_with("INSERT INTO \"stop_times__staging\""));
-  assert!(plan.insert_sql.contains("ON CONFLICT DO UPDATE SET \"arrival_time\" = excluded.\"arrival_time\""));
+  assert!(plan.insert_sql.ends_with("FROM json_each(?) WHERE TRUE ON CONFLICT DO NOTHING"));
 
   let freq_headers = csv::StringRecord::from(vec!["trip_id", "start_time", "end_time", "headway_secs"]);
-  let freq_plan = SchemaCatalog::plan_table_import("rapid-rail-kl", "frequencies", &["trip_id", "start_time", "end_time", "headway_secs"], &freq_headers);
+  let freq_plan = SchemaCatalog::plan_table_import("frequencies", &["trip_id", "start_time", "end_time", "headway_secs"], &freq_headers);
   let Some(freq_plan) = freq_plan else {
     panic!("frequencies plan must match");
   };
@@ -56,7 +39,7 @@ fn plan_table_import_projects_matching_headers_and_targets_staging_table() {
   );
 
   let unmatched = csv::StringRecord::from(vec!["unrelated"]);
-  assert!(SchemaCatalog::plan_table_import("ktmb", "stop_times", &["stop_id"], &unmatched).is_none());
+  assert!(SchemaCatalog::plan_table_import("stop_times", &["stop_id"], &unmatched).is_none());
 }
 
 #[test]

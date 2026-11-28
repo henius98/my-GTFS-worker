@@ -54,11 +54,8 @@ fn main() -> CheckResult {
   let quoted_columns = COLUMNS.iter().map(|column| format!("\"{column}\"")).collect::<Vec<_>>().join(", ");
   let object_selects = COLUMNS.iter().map(|column| format!("json_extract(value, '$.{column}')")).collect::<Vec<_>>().join(", ");
   let positional_selects = (0..COLUMNS.len()).map(|index| format!("json_extract(value, '$[{index}]')")).collect::<Vec<_>>().join(", ");
-  let assignments = COLUMNS.iter().map(|column| format!("\"{column}\" = excluded.\"{column}\"")).collect::<Vec<_>>().join(", ");
-  let changed = COLUMNS.iter().map(|column| format!("stop_times.\"{column}\" IS NOT excluded.\"{column}\"")).collect::<Vec<_>>().join(" OR ");
-  let upsert = format!(" ON CONFLICT DO UPDATE SET {assignments} WHERE {changed}");
-  let object_sql = format!("INSERT INTO stop_times ({quoted_columns}) SELECT {object_selects} FROM json_each(?) WHERE TRUE{upsert}");
-  let positional_sql = format!("INSERT INTO stop_times ({quoted_columns}) SELECT {positional_selects} FROM json_each(?) WHERE TRUE{upsert}");
+  let object_sql = format!("INSERT INTO stop_times ({quoted_columns}) SELECT {object_selects} FROM json_each(?) WHERE TRUE ON CONFLICT DO NOTHING");
+  let positional_sql = format!("INSERT INTO stop_times ({quoted_columns}) SELECT {positional_selects} FROM json_each(?) WHERE TRUE ON CONFLICT DO NOTHING");
 
   let db = Connection::open_in_memory()?;
   db.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; CREATE TABLE stop_times (route_id TEXT, direction_id INTEGER, trip_id TEXT, arrival_time TEXT, departure_time TEXT, stop_id TEXT, stop_sequence INTEGER, PRIMARY KEY (stop_id, trip_id, stop_sequence));")?;

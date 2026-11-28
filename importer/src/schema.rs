@@ -31,10 +31,6 @@ impl SchemaCatalog {
     include!(concat!(env!("OUT_DIR"), "/migrations_sql.rs"))
   }
 
-  pub fn primary_keys(provider_name: &str, table_name: &str) -> &'static [&'static str] {
-    include!(concat!(env!("OUT_DIR"), "/primary_keys.rs"))
-  }
-
   pub fn staging_table_name(table_name: &str) -> String {
     format!("{table_name}{STAGING_TABLE_SUFFIX}")
   }
@@ -66,20 +62,14 @@ impl SchemaCatalog {
     format!("ALTER TABLE {} RENAME TO {}", Self::quote_identifier(from_table), Self::quote_identifier(to_table))
   }
 
-  pub fn positional_insert_sql(table_name: &str, columns: &[&str], keys: &[&str]) -> String {
+  pub fn positional_insert_sql(table_name: &str, columns: &[&str]) -> String {
     let column_list = columns.iter().map(|column| Self::quote_identifier(column)).collect::<Vec<_>>().join(", ");
     let selects = (0..columns.len()).map(|index| format!("json_extract(value, '$[{index}]')")).collect::<Vec<_>>().join(", ");
     let quoted_table = Self::quote_identifier(table_name);
-    let non_key_columns = columns.iter().copied().filter(|column| !keys.contains(column)).map(Self::quote_identifier).collect::<Vec<_>>();
-    if non_key_columns.is_empty() {
-      return format!("INSERT INTO {quoted_table} ({column_list}) SELECT {selects} FROM json_each(?) WHERE TRUE ON CONFLICT DO NOTHING");
-    }
-    let assignments = non_key_columns.iter().map(|quoted| format!("{quoted} = excluded.{quoted}")).collect::<Vec<_>>().join(", ");
-    let changed = non_key_columns.iter().map(|quoted| format!("{quoted_table}.{quoted} IS NOT excluded.{quoted}")).collect::<Vec<_>>().join(" OR ");
-    format!("INSERT INTO {quoted_table} ({column_list}) SELECT {selects} FROM json_each(?) WHERE TRUE ON CONFLICT DO UPDATE SET {assignments} WHERE {changed}")
+    format!("INSERT INTO {quoted_table} ({column_list}) SELECT {selects} FROM json_each(?) WHERE TRUE ON CONFLICT DO NOTHING")
   }
 
-  pub(crate) fn plan_table_import(provider_name: &str, table_name: &str, db_columns: &'static [&'static str], headers: &csv::StringRecord) -> Option<TableImportPlan> {
+  pub(crate) fn plan_table_import(table_name: &str, db_columns: &'static [&'static str], headers: &csv::StringRecord) -> Option<TableImportPlan> {
     let mut columns = Vec::with_capacity(db_columns.len());
     let mut matched_columns = Vec::with_capacity(db_columns.len());
     for &db_column in db_columns {
@@ -92,7 +82,7 @@ impl SchemaCatalog {
       return None;
     }
     let staging_table = Self::staging_table_name(table_name);
-    let insert_sql = Self::positional_insert_sql(&staging_table, &matched_columns, Self::primary_keys(provider_name, table_name));
+    let insert_sql = Self::positional_insert_sql(&staging_table, &matched_columns);
     Some(TableImportPlan { columns, insert_sql: Arc::from(insert_sql) })
   }
 }

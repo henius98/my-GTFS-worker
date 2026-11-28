@@ -169,7 +169,7 @@ fn validate_local_migrations(provider_name: &str, directory: &Path, expected: &S
     let staging_table = SchemaCatalog::staging_table_name(table);
     let staging_create_sql = SchemaCatalog::staging_create_sql(provider_name, table).ok_or_else(|| format!("missing staging DDL for {provider_name}.{table}"))?;
     let column_refs = actual_columns.iter().map(String::as_str).collect::<Vec<_>>();
-    let sql = SchemaCatalog::positional_insert_sql(&staging_table, &column_refs, SchemaCatalog::primary_keys(provider_name, table));
+    let sql = SchemaCatalog::positional_insert_sql(&staging_table, &column_refs);
     let count_sql = format!("SELECT COUNT(*) FROM {}", SchemaCatalog::quote_identifier(table));
     db.execute_batch("SAVEPOINT replay_probe")?;
     db.execute(&SchemaCatalog::drop_table_if_exists_sql(&staging_table), [])?;

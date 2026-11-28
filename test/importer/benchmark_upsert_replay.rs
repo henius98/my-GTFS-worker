@@ -7,7 +7,7 @@ use rusqlite::{Connection, params};
 use std::time::Instant;
 
 const REPLACE_SQL: &str = "INSERT OR REPLACE INTO stop_times (stop_id, trip_id, stop_sequence, arrival_time) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM json_each(?)";
-const CONDITIONAL_SQL: &str = "INSERT INTO stop_times (stop_id, trip_id, stop_sequence, arrival_time) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM json_each(?) WHERE TRUE ON CONFLICT DO UPDATE SET stop_id = excluded.stop_id, trip_id = excluded.trip_id, stop_sequence = excluded.stop_sequence, arrival_time = excluded.arrival_time WHERE stop_times.stop_id IS NOT excluded.stop_id OR stop_times.trip_id IS NOT excluded.trip_id OR stop_times.stop_sequence IS NOT excluded.stop_sequence OR stop_times.arrival_time IS NOT excluded.arrival_time";
+const CONDITIONAL_SQL: &str = "INSERT INTO stop_times (stop_id, trip_id, stop_sequence, arrival_time) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM json_each(?) WHERE TRUE ON CONFLICT DO NOTHING";
 
 fn benchmark(sql: &str, payload: &str, iterations: usize) -> CheckResult<(f64, Vec<u64>, i64)> {
   let db = Connection::open_in_memory()?;

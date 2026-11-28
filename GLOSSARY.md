@@ -13,7 +13,7 @@ A remote GTFS ZIP archive containing comma-separated `.txt` schedule tables iden
 _Avoid_: Dataset archive, bundle, package
 
 **SchemaCatalog**:
-The compile-time mapping of each provider's `0_gtfs_schema.sql` and migration files to table columns, primary keys, staging table DDL, per-row staging write estimates, base schema SQL, and positional upsert statements.
+The compile-time mapping of each provider's `0_gtfs_schema.sql` and migration files to table columns, staging table DDL, per-row staging write estimates, base schema SQL, and positional insert statements.
 _Avoid_: Schema registry, metadata service, table mapper
 
 **StagingTable**:

@@ -580,7 +580,7 @@ struct CsvExtractOutcome {
 }
 
 fn resolve_table_plan(job: &CsvExtractJob, headers: &csv::StringRecord, plan_tx: tokio::sync::oneshot::Sender<Option<Arc<str>>>) -> Option<TableImportPlan> {
-  let Some(plan) = SchemaCatalog::plan_table_import(&job.provider_name, &job.table_name, job.db_columns, headers) else {
+  let Some(plan) = SchemaCatalog::plan_table_import(&job.table_name, job.db_columns, headers) else {
     println!("[{}] No matching columns in {}, skipping", job.provider_name, job.csv_file);
     let _ = plan_tx.send(None);
     return None;
