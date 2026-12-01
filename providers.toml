@@ -56,4 +56,4 @@ database_id = "e1f9a85f-152f-41c3-a5d9-08a54509e915"
 [[manual_providers]]
 name = "central-pahang-omnibus"
 is_active = true
-database_id = ""
+database_id = "e6f4900e-4f50-49d9-9d3a-9b0e26270cbc"
