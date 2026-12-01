@@ -3,7 +3,7 @@ WITH
     SELECT
       json_extract(input.value, '$[0]') AS route_id,
       stop_times.stop_id,
-      stop_times.arrival_time,
+      stop_times.arrival_time,__DEPARTURE_TIMES_COL__
       LAG(stop_times.stop_id) OVER (PARTITION BY json_extract(input.value, '$[0]'), stop_times.trip_id ORDER BY stop_times.stop_sequence) AS prev_stop_id
     FROM json_each(?1) AS input
     JOIN stop_times ON stop_times.trip_id = json_extract(input.value, '$[1]')
@@ -22,7 +22,7 @@ WITH
     SELECT
       route_id,
       stop_id,
-      GROUP_CONCAT(arrival_time, ', ') AS arrival_times
+      GROUP_CONCAT(arrival_time, ', ') AS arrival_times__DEPARTURE_TIMES_AGG__
     FROM trip_stop_times
     GROUP BY route_id, stop_id
   )
@@ -35,7 +35,7 @@ SELECT
   from_stop.stop_lon AS lng,
   to_stop.stop_lat AS to_lat,
   to_stop.stop_lon AS to_lng,
-  NULL AS arrival_times
+  NULL AS arrival_times__DEPARTURE_TIMES_NULL__
 FROM distinct_segments
 JOIN stops AS from_stop ON from_stop.stop_id = distinct_segments.from_stop_id
 JOIN stops AS to_stop ON to_stop.stop_id = distinct_segments.to_stop_id
@@ -49,7 +49,7 @@ SELECT
   stops.stop_lon AS lng,
   NULL AS to_lat,
   NULL AS to_lng,
-  route_stops.arrival_times
+  route_stops.arrival_times__DEPARTURE_TIMES_SELECT__
 FROM route_stops
 JOIN stops ON stops.stop_id = route_stops.stop_id
 ORDER BY row_kind, route_id, stop_id, lat, lng, to_lat, to_lng

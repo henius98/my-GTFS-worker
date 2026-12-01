@@ -9,7 +9,9 @@
     "WORKER_API_CACHE_TTL_SECONDS": "60",
     "WORKER_MAP_MAX_ROUTES": "20",
     "WORKER_MAP_CACHE_EXPIRE_TIME": "05:00",
-    "WORKER_DEFAULT_TIMEZONE": "Asia/Kuala_Lumpur"
+    "WORKER_DEFAULT_TIMEZONE": "Asia/Kuala_Lumpur",
+    "WORKER_SCHEDULE_MAX_BYTES": "1048576",
+    "WORKER_SCHEDULE_MAX_ROWS": "5000"
   },
   "d1_databases": [
     {
@@ -23,6 +25,68 @@
       "database_name": "gtfs-worker-rapid-bus-kl-test",
       "database_id": "00000000-0000-0000-0000-000000000002",
       "migrations_dir": "../../migrations/rapid-bus-kl"
+    },
+    {
+      "binding": "DB_CENTRAL_PAHANG_OMNIBUS",
+      "database_name": "gtfs-worker-central-pahang-omnibus-test",
+      "database_id": "00000000-0000-0000-0000-000000000003",
+      "migrations_dir": "../../migrations/central-pahang-omnibus"
+    },
+    {
+      "binding": "DB_RAPID_RAIL_KL",
+      "database_name": "gtfs-worker-rapid-rail-kl-test",
+      "database_id": "00000000-0000-0000-0000-000000000004",
+      "migrations_dir": "../../migrations/rapid-rail-kl"
     }
-  ]
+  ],
+  "env": {
+    "auth": {
+      "vars": {
+        "WORKER_CORS_ALLOW_ORIGIN": "*",
+        "WORKER_SQL_MAX_ROWS": "1000",
+        "WORKER_API_CACHE_TTL_SECONDS": "60",
+        "WORKER_MAP_MAX_ROUTES": "20",
+        "WORKER_MAP_CACHE_EXPIRE_TIME": "05:00",
+        "WORKER_DEFAULT_TIMEZONE": "Asia/Kuala_Lumpur",
+        "WORKER_ADMIN_KEY": "test-secret",
+        "WORKER_SCHEDULE_MAX_BYTES": "256",
+        "WORKER_SCHEDULE_MAX_ROWS": "10"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB_CENTRAL_PAHANG_OMNIBUS",
+          "database_name": "gtfs-worker-central-pahang-omnibus-auth-test",
+          "database_id": "00000000-0000-0000-0000-000000000005",
+          "migrations_dir": "../../migrations/central-pahang-omnibus"
+        }
+      ]
+    },
+    "no_admin_key": {
+      "vars": {
+        "WORKER_CORS_ALLOW_ORIGIN": "*",
+        "WORKER_SQL_MAX_ROWS": "1000",
+        "WORKER_API_CACHE_TTL_SECONDS": "60",
+        "WORKER_MAP_MAX_ROUTES": "20",
+        "WORKER_MAP_CACHE_EXPIRE_TIME": "05:00",
+        "WORKER_DEFAULT_TIMEZONE": "Asia/Kuala_Lumpur",
+        "WORKER_ALLOW_ANONYMOUS_SQL": "true",
+        "WORKER_SCHEDULE_MAX_BYTES": "1048576",
+        "WORKER_SCHEDULE_MAX_ROWS": "5000"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB_KTMB",
+          "database_name": "gtfs-worker-no-admin-ktmb-test",
+          "database_id": "00000000-0000-0000-0000-000000000006",
+          "migrations_dir": "../../migrations/ktmb"
+        },
+        {
+          "binding": "DB_CENTRAL_PAHANG_OMNIBUS",
+          "database_name": "gtfs-worker-no-admin-cp-test",
+          "database_id": "00000000-0000-0000-0000-000000000007",
+          "migrations_dir": "../../migrations/central-pahang-omnibus"
+        }
+      ]
+    }
+  }
 }

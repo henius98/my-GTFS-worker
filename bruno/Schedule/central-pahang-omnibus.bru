@@ -1,0 +1,47 @@
+meta {
+  name: central-pahang-omnibus schedule
+  type: http
+  seq: 1
+}
+
+put {
+  url: {{baseUrl}}/central-pahang-omnibus/schedule
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-Admin-Key: {{adminKey}}
+}
+
+body:json {
+  {
+    "effective_date": "2026-08-15",
+    "stops": [
+      { "id": "bentong", "name": "Bentong", "lat": 3.522, "lon": 101.908 },
+      { "id": "pekeliling", "name": "Pekeliling", "lat": 3.172, "lon": 101.698 }
+    ],
+    "routes": [
+      {
+        "id": "bentong-pekeliling",
+        "name": "Bentong -> Pekeliling",
+        "stops": ["bentong", "pekeliling"],
+        "departures": ["6.00AM", "7.00AM", "8.00AM", "9.10AM", "10.10AM", "11.10AM", "1.00PM", "2.00PM", "3.00PM", "4.10PM", "5.10PM", "6.10PM"]
+      },
+      {
+        "id": "pekeliling-bentong",
+        "name": "Pekeliling -> Bentong",
+        "stops": ["pekeliling", "bentong"],
+        "departures": ["7.30AM", "8.30AM", "9.30AM", "10.40AM", "11.40AM", "12.40PM", "2.30PM", "3.30PM", "4.30PM", "5.40PM", "6.40PM", "7.30PM"]
+      }
+    ]
+  }
+}
+
+docs {
+  Generated from providers.toml by scripts/generate-bruno.py.
+  Regenerate with: python3 scripts/generate-bruno.py
+  Atomically replaces the manual provider timetable in D1.
+  Requires WORKER_ADMIN_KEY via Authorization: Bearer or X-Admin-Key.
+}

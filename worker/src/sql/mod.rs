@@ -2,6 +2,7 @@ use worker::js_sys::{Object, Reflect};
 use worker::wasm_bindgen::JsValue;
 use worker::{Env, Method, Request, Response, Result};
 
+use crate::auth::{self, AnonymousAccess, AuthErrorFormat};
 use crate::database;
 
 #[path = "../../../scripts/sql_strings.rs"]
@@ -14,44 +15,13 @@ fn build_wrapped_query(sql: &str, max_rows: u32) -> String {
   QUERY_SQL.trim_end().replace("__LIMIT__", &max_rows.to_string()).replace("__SQL__", sql)
 }
 
-fn extract_bearer_token(header: &str) -> Option<&str> {
-  let (scheme, rest) = header.trim().split_once(' ')?;
-  scheme.eq_ignore_ascii_case("bearer").then(|| rest.trim())
-}
-
-fn constant_time_eq(a: &str, b: &str) -> bool {
-  let (a, b) = (a.as_bytes(), b.as_bytes());
-  let mut diff = a.len() ^ b.len();
-  for (&x, &y) in a.iter().zip(b.iter()) {
-    diff |= usize::from(x ^ y);
-  }
-  diff == 0
-}
-
 pub async fn handle(req: &mut Request, env: &Env, provider: &str) -> Result<Response> {
   if req.method() != Method::Post {
     return crate::method_not_allowed("POST", false);
   }
 
-  let admin_key = env.secret("WORKER_ADMIN_KEY").map(|s| s.to_string()).or_else(|_| env.var("WORKER_ADMIN_KEY").map(|v| v.to_string())).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-
-  let is_test = env.var("WORKER_TEST_NOW").is_ok() || env.var("WORKER_ALLOW_ANONYMOUS_SQL").is_ok_and(|v| v.to_string() == "true");
-
-  match admin_key {
-    Some(expected_key) => {
-      let auth_header = req.headers().get("Authorization").ok().flatten();
-      let bearer_matches = auth_header.as_deref().and_then(extract_bearer_token).is_some_and(|token| constant_time_eq(token, &expected_key));
-      let x_admin_key = req.headers().get("X-Admin-Key").ok().flatten();
-      let x_key_matches = x_admin_key.as_deref().map(str::trim).is_some_and(|key| constant_time_eq(key, &expected_key));
-
-      if !bearer_matches && !x_key_matches {
-        return Response::error("Unauthorized", 401);
-      }
-    }
-    None if !is_test => {
-      return Response::error("Forbidden: WORKER_ADMIN_KEY is not configured", 403);
-    }
-    None => {}
+  if let Some(auth_response) = auth::require_admin(req, env, AnonymousAccess::AllowIfSqlEnabled, AuthErrorFormat::PlainText)? {
+    return Ok(auth_response);
   }
 
   let sql = req.text().await?;

@@ -3,16 +3,18 @@
 //! Note: Heavy GTFS import processing (ZIP download, CSV parsing) has been
 //! moved to an external GitHub Actions workflow to respect Cloudflare Worker CPU limits.
 
+mod auth;
 mod data;
 mod database;
 mod map;
+mod schedule;
 mod sql;
 mod status;
 
 use std::error::Error as StdError;
 use std::str::FromStr;
 
-use chrono::{DateTime, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
 use chrono_tz::Tz;
 use serde_json::json;
 use worker::{Cache, Context, Date, Env, Method, Request, Response, Result, Url, event};
@@ -94,6 +96,24 @@ pub(crate) fn parse_hh_mm(value: &str) -> Option<NaiveTime> {
   NaiveTime::from_hms_opt(hour, minute, 0)
 }
 
+pub(crate) fn parse_date(value: &str) -> Option<NaiveDate> {
+  let trimmed = value.trim();
+  let bytes = trimmed.as_bytes();
+  let (y, m, d) = match bytes.len() {
+    8 if bytes.iter().all(u8::is_ascii_digit) => (&trimmed[0..4], &trimmed[4..6], &trimmed[6..8]),
+    10 if bytes[4] == b'-' && bytes[7] == b'-' && bytes[..4].iter().chain(&bytes[5..7]).chain(&bytes[8..10]).all(u8::is_ascii_digit) => (&trimmed[0..4], &trimmed[5..7], &trimmed[8..10]),
+    _ => return None,
+  };
+  let year: i32 = y.parse().ok()?;
+  let month: u32 = m.parse().ok()?;
+  let day: u32 = d.parse().ok()?;
+  (year >= 1000).then(|| NaiveDate::from_ymd_opt(year, month, day)).flatten()
+}
+
+pub(crate) fn date_to_yyyymmdd(date: NaiveDate) -> i32 {
+  date.year() * 10_000 + (date.month() as i32) * 100 + (date.day() as i32)
+}
+
 pub(crate) fn current_time(env: &Env) -> Result<DateTime<Utc>> {
   env
     .var("WORKER_TEST_NOW")
@@ -129,6 +149,14 @@ pub(crate) fn map_cache_expire_time(env: &Env) -> Result<NaiveTime> {
   parse_required_var(env, "WORKER_MAP_CACHE_EXPIRE_TIME", parse_hh_mm, "must be HH:MM in 24-hour format")
 }
 
+pub(crate) fn schedule_max_bytes(env: &Env) -> Result<usize> {
+  parse_required_var(env, "WORKER_SCHEDULE_MAX_BYTES", |raw| parse_int_in_range(raw, 1, usize::MAX), "must be a positive integer")
+}
+
+pub(crate) fn schedule_max_rows(env: &Env) -> Result<usize> {
+  parse_required_var(env, "WORKER_SCHEDULE_MAX_ROWS", |raw| parse_int_in_range(raw, 1, usize::MAX), "must be a positive integer")
+}
+
 #[event(fetch)]
 pub async fn fetch_route(mut req: Request, env: Env, ctx: Context) -> Result<Response> {
   console_error_panic_hook::set_once();
@@ -140,7 +168,7 @@ pub async fn fetch_route(mut req: Request, env: Env, ctx: Context) -> Result<Res
 
   let response = if req.method() == Method::Options {
     let mut response = Response::empty()?.with_status(204);
-    response.headers_mut().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")?;
+    response.headers_mut().set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")?;
     response.headers_mut().set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Key")?;
     response
   } else {
@@ -148,6 +176,7 @@ pub async fn fetch_route(mut req: Request, env: Env, ctx: Context) -> Result<Res
       (Some(provider), Some("status"), None, None) => status::handle(&req, &env, ctx, &url, provider).await,
       (Some(provider), Some("map"), None, None) => map::handle(&req, &env, ctx, &url, provider).await,
       (Some(provider), Some("sql"), None, None) => sql::handle(&mut req, &env, provider).await,
+      (Some(provider), Some("schedule"), None, None) => schedule::handle(&mut req, &env, &url, provider).await,
       (Some(provider), Some("data"), Some(table_name), None) => data::handle(&req, &env, &url, provider, table_name).await,
       (Some(""), None, None, None) | (None, None, None, None) => Response::ok("Worker is running. Use /<provider>/status to check GTFS import progress."),
       _ => Response::error("Not Found", 404),

@@ -12,6 +12,14 @@ pub(crate) fn optional_columns(provider: &str, table: &str, prefix: &str, cols: 
   cols.iter().map(|&col| if has_column(provider, table, col) { format!("{prefix}{col}") } else { format!("NULL AS {col}") }).collect::<Vec<_>>().join(", ")
 }
 
+pub(crate) fn is_manual(provider: &str) -> bool {
+  is_manual_provider(provider)
+}
+
+pub(crate) fn include_map_departure_times(provider: &str) -> bool {
+  has_map_departure_times(provider) && has_column(provider, "stop_times", "departure_time")
+}
+
 #[cfg(test)]
 #[path = "../../../test/unit/worker/data/schema.rs"]
 mod tests;

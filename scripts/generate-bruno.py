@@ -8,6 +8,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 STATUS_OUTPUT = ROOT / "bruno" / "Status"
 ORIGINAL_OUTPUT = ROOT / "bruno" / "Original GTFS"
+SCHEDULE_OUTPUT = ROOT / "bruno" / "Schedule"
 MARKER = "Generated from providers.toml by scripts/generate-bruno.py."
 
 def make_unzip_post_response_script(provider_name: str) -> str:
@@ -88,10 +89,13 @@ def make_unzip_post_response_script(provider_name: str) -> str:
 
 def main():
   with (ROOT / "providers.toml").open("rb") as source:
-    providers = tomllib.load(source)["providers"]
+    config = tomllib.load(source)
+  providers = config.get("providers", [])
+  manual_providers = config.get("manual_providers", [])
 
   STATUS_OUTPUT.mkdir(parents=True, exist_ok=True)
   ORIGINAL_OUTPUT.mkdir(parents=True, exist_ok=True)
+  SCHEDULE_OUTPUT.mkdir(parents=True, exist_ok=True)
 
   status_folder = STATUS_OUTPUT / "folder.bru"
   if not status_folder.exists():
@@ -101,10 +105,17 @@ def main():
   if not original_folder.exists():
     original_folder.write_text("meta {\n  name: Original GTFS\n}\n", encoding="utf-8")
 
+  schedule_folder = SCHEDULE_OUTPUT / "folder.bru"
+  if not schedule_folder.exists():
+    schedule_folder.write_text("meta {\n  name: Schedule\n}\n", encoding="utf-8")
+
   generated_status = set()
   generated_original = set()
+  generated_schedule = set()
 
-  for provider in providers:
+  all_providers = [(provider, False) for provider in providers] + [(provider, True) for provider in manual_providers]
+
+  for provider, is_manual in all_providers:
     name = provider.get("name")
     if not name or provider.get("is_active") is False:
       continue
@@ -141,9 +152,65 @@ docs {{
       encoding="utf-8",
     )
 
+    # Manual schedule upload request
+    if is_manual:
+      schedule_request = SCHEDULE_OUTPUT / f"{name}.bru"
+      generated_schedule.add(schedule_request)
+      schedule_request.write_text(
+        f"""meta {{
+  name: {name} schedule
+  type: http
+  seq: {len(generated_schedule)}
+}}
+
+put {{
+  url: {{{{baseUrl}}}}/{name}/schedule
+  body: json
+  auth: none
+}}
+
+headers {{
+  Content-Type: application/json
+  X-Admin-Key: {{{{adminKey}}}}
+}}
+
+body:json {{
+  {{
+    "effective_date": "2026-08-15",
+    "stops": [
+      {{ "id": "bentong", "name": "Bentong", "lat": 3.522, "lon": 101.908 }},
+      {{ "id": "pekeliling", "name": "Pekeliling", "lat": 3.172, "lon": 101.698 }}
+    ],
+    "routes": [
+      {{
+        "id": "bentong-pekeliling",
+        "name": "Bentong -> Pekeliling",
+        "stops": ["bentong", "pekeliling"],
+        "departures": ["6.00AM", "7.00AM", "8.00AM", "9.10AM", "10.10AM", "11.10AM", "1.00PM", "2.00PM", "3.00PM", "4.10PM", "5.10PM", "6.10PM"]
+      }},
+      {{
+        "id": "pekeliling-bentong",
+        "name": "Pekeliling -> Bentong",
+        "stops": ["pekeliling", "bentong"],
+        "departures": ["7.30AM", "8.30AM", "9.30AM", "10.40AM", "11.40AM", "12.40PM", "2.30PM", "3.30PM", "4.30PM", "5.40PM", "6.40PM", "7.30PM"]
+      }}
+    ]
+  }}
+}}
+
+docs {{
+  {MARKER}
+  Regenerate with: python3 scripts/generate-bruno.py
+  Atomically replaces the manual provider timetable in D1.
+  Requires WORKER_ADMIN_KEY via Authorization: Bearer or X-Admin-Key.
+}}
+""",
+        encoding="utf-8",
+      )
+
     # Original GTFS request
     static_provider = provider.get("static_provider")
-    if static_provider:
+    if static_provider and not is_manual:
       if "?" in static_provider:
         endpoint, query_str = static_provider.split("?", 1)
         query_params = dict(param.split("=", 1) for param in query_str.split("&") if "=" in param)
@@ -202,6 +269,13 @@ docs {{
     if request not in generated_original and MARKER in request.read_text(encoding="utf-8"):
       request.unlink()
   print(f"Generated {len(generated_original)} Bruno original GTFS requests in {ORIGINAL_OUTPUT}")
+
+  for request in SCHEDULE_OUTPUT.glob("*.bru"):
+    if request.name == "folder.bru":
+      continue
+    if request not in generated_schedule and MARKER in request.read_text(encoding="utf-8"):
+      request.unlink()
+  print(f"Generated {len(generated_schedule)} Bruno schedule requests in {SCHEDULE_OUTPUT}")
 
 
 if __name__ == "__main__":

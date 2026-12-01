@@ -1,6 +1,6 @@
-use chrono::NaiveTime;
+use chrono::{NaiveDate, NaiveTime};
 
-use super::{MAX_TTL_SECONDS, is_d1_row_read_limit, is_d1_row_read_limit_error, parse_hh_mm, parse_int_in_range, parse_non_empty, parse_timezone};
+use super::{MAX_TTL_SECONDS, is_d1_row_read_limit, is_d1_row_read_limit_error, parse_date, parse_hh_mm, parse_int_in_range, parse_non_empty, parse_timezone};
 
 #[test]
 fn detects_d1_daily_row_read_limit_errors() {
@@ -40,5 +40,11 @@ fn parses_worker_env_values_and_rejects_invalid_inputs() {
   assert_eq!(parse_hh_mm("23:59"), NaiveTime::from_hms_opt(23, 59, 0));
   for invalid in ["", "5:00", "05:0", "24:00", "05:60", "05:00:00", "-1:00", "ab:cd"] {
     assert_eq!(parse_hh_mm(invalid), None, "{invalid}");
+  }
+
+  assert_eq!(parse_date("2026-08-15"), NaiveDate::from_ymd_opt(2026, 8, 15));
+  assert_eq!(parse_date(" 20260815 "), NaiveDate::from_ymd_opt(2026, 8, 15));
+  for invalid in ["", "0999-01-01", "2026-02-30", "15/8/26", "2026-8-15"] {
+    assert_eq!(parse_date(invalid), None, "{invalid}");
   }
 }

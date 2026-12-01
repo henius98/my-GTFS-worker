@@ -122,12 +122,14 @@ fn collect_paths_groups_direct_and_shared_shapes() -> std::result::Result<(), Bo
   let filtered_json = serde_json::to_value(build_features(&routes, filtered_paths, BTreeMap::new(), Vec::new()))?;
   assert!(filtered_json[0]["properties"].get("trip_ids").is_none());
 
-  let stop: StopPoint = serde_json::from_str(r#"{"route_id":"R1","stop_id":"S1","stop_name":"A","lat":3.1,"lng":101.6,"trip_ids_json":"[\"T1\",\"T2\"]","arrival_times":"08:00:00, 08:10:00"}"#)?;
+  let stop: StopPoint = serde_json::from_str(
+    r#"{"route_id":"R1","stop_id":"S1","stop_name":"A","lat":3.1,"lng":101.6,"trip_ids_json":"[\"T1\",\"T2\"]","arrival_times":"08:00:00, 08:10:00","departure_times":"08:01:00, 08:12:00"}"#,
+  )?;
   assert_eq!(stop.route_id, "R1");
   let stop_features = serde_json::to_value(build_features(&routes, BTreeMap::new(), BTreeMap::new(), vec![stop]))?;
   assert_eq!(stop_features[0]["properties"]["trip_ids"], serde_json::json!(["T1", "T2"]));
   assert_eq!(stop_features[0]["properties"]["arrival_times"], "08:00:00, 08:10:00");
-  assert!(stop_features[0]["properties"].get("departure_times").is_none());
+  assert_eq!(stop_features[0]["properties"]["departure_times"], "08:01:00, 08:12:00");
   let filtered_stop: StopPoint = serde_json::from_str(r#"{"route_id":"R1","stop_id":"S1","stop_name":"A","lat":3.1,"lng":101.6,"arrival_times":null}"#)?;
   let filtered_stop_features = serde_json::to_value(build_features(&routes, BTreeMap::new(), BTreeMap::new(), vec![filtered_stop]))?;
   assert!(filtered_stop_features[0]["properties"].get("trip_ids").is_none());
@@ -135,6 +137,23 @@ fn collect_paths_groups_direct_and_shared_shapes() -> std::result::Result<(), Bo
   let seg: StopSegment = serde_json::from_str(r#"{"route_id":"R1","lat":3.1,"lng":101.6,"to_lat":3.2,"to_lng":101.7}"#)?;
   assert_eq!(seg.route_id, "R1");
   Ok(())
+}
+
+#[test]
+fn stop_sql_builders_toggle_departure_times_columns() {
+  let active = active_services_cte(ServiceDate { yyyymmdd: 20260921, weekday: "monday" }, false);
+
+  for (with_dep, without_dep) in [
+    (stops_sql(&active, true), stops_sql(&active, false)),
+    (stops_by_route_sql(true), stops_by_route_sql(false)),
+    (segments_and_stops_sql(&active, true), segments_and_stops_sql(&active, false)),
+    (segments_and_stops_by_route_sql(true), segments_and_stops_by_route_sql(false)),
+  ] {
+    assert!(with_dep.contains("AS departure_times"), "{with_dep}");
+    assert!(!with_dep.contains("__DEPARTURE_TIMES_"), "{with_dep}");
+    assert!(!without_dep.contains("departure_time"), "{without_dep}");
+    assert!(!without_dep.contains("__DEPARTURE_TIMES_"), "{without_dep}");
+  }
 }
 
 #[test]

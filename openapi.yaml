@@ -8,7 +8,7 @@ info:
   description: |-
     Serves per-provider GTFS static datasets stored in isolated Cloudflare D1 databases.
 
-    **CORS**: Every response includes `Access-Control-Allow-Origin` from `WORKER_CORS_ALLOW_ORIGIN`. `OPTIONS` preflight requests return `204 No Content` with `Access-Control-Allow-Methods: GET, POST, OPTIONS` and `Access-Control-Allow-Headers: Content-Type, Authorization, X-Admin-Key`.
+    **CORS**: Every response includes `Access-Control-Allow-Origin` from `WORKER_CORS_ALLOW_ORIGIN`. `OPTIONS` preflight requests return `204 No Content` with `Access-Control-Allow-Methods: GET, POST, PUT, OPTIONS` and `Access-Control-Allow-Headers: Content-Type, Authorization, X-Admin-Key`.
 
     **Rate limits**: Exceeding the Cloudflare D1 daily row read limit returns `429 Too Many Requests` with a JSON `ErrorResponse` body.
 servers:
@@ -25,6 +25,8 @@ tags:
     description: "Paginated, filterable GTFS table queries."
   - name: SQL
     description: Admin-protected read-only SQL queries.
+  - name: Schedule
+    description: Admin-protected manual timetable uploads.
   - name: Map
     description: GeoJSON transit network routes and stops.
 paths:
@@ -269,6 +271,98 @@ paths:
           "$ref": "#/components/responses/RateLimitExceeded"
         "500":
           "$ref": "#/components/responses/InternalServerError"
+  "/{provider}/schedule":
+    parameters:
+      - "$ref": "#/components/parameters/ManualProvider"
+    put:
+      tags: [Schedule]
+      operationId: replaceProviderSchedule
+      summary: "Replace a manual provider's timetable"
+      description: |-
+        Atomically replaces the GTFS tables (`routes`, `stops`, `calendar`, `trips`, `stop_times`) and updates `0_import_progress` and `0_dataset_versions` for a `[[manual_providers]]` provider in one D1 batch.
+
+        Enforces `WORKER_SCHEDULE_MAX_BYTES` (`1048576` bytes) and `WORKER_SCHEDULE_MAX_ROWS` (`5000` expanded rows). Requires `WORKER_ADMIN_KEY` via `Authorization: Bearer <key>` or `X-Admin-Key: <key>`.
+      security:
+        - BearerAuth: []
+        - AdminKeyHeader: []
+      requestBody:
+        required: true
+        description: Simplified departure timetable payload.
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/ScheduleUploadRequest"
+      responses:
+        "200":
+          description: Timetable replaced successfully.
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ScheduleUploadResponse"
+        "400":
+          "$ref": "#/components/responses/BadRequestJson"
+        "401":
+          description: Missing or invalid admin key.
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: Unauthorized
+        "403":
+          description: "`WORKER_ADMIN_KEY` is not configured, or the provider is not configured under `[[manual_providers]]`."
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: Manual schedule upload is only allowed for manual providers
+        "404":
+          description: Provider does not exist or its D1 database binding is unavailable.
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: "Provider 'unknown' not found or DB not bound"
+        "405":
+          description: "Method not allowed. Only `PUT` is accepted."
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+            Allow:
+              "$ref": "#/components/headers/Allow"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: Method not allowed
+        "413":
+          description: "Request body exceeds `WORKER_SCHEDULE_MAX_BYTES` or expanded rows exceed `WORKER_SCHEDULE_MAX_ROWS`."
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+        "429":
+          "$ref": "#/components/responses/RateLimitExceeded"
+        "500":
+          "$ref": "#/components/responses/InternalServerError"
   "/{provider}/map":
     parameters:
       - "$ref": "#/components/parameters/Provider"
@@ -365,7 +459,17 @@ components:
           - rapid-rail-kl
           - rapid-bus-kl
           - rapid-bus-penang
+          - central-pahang-omnibus
       example: mybas-johor
+    ManualProvider:
+      name: provider
+      in: path
+      required: true
+      description: "Active manual provider identifier (`[[manual_providers]]` in `providers.toml`, matched case-insensitively)."
+      schema:
+        type: string
+        enum: [central-pahang-omnibus]
+      example: central-pahang-omnibus
     Table:
       name: table
       in: path
@@ -379,6 +483,7 @@ components:
         - `rapid-rail-kl`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `frequencies`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
         - `rapid-bus-kl`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `frequencies`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
         - `rapid-bus-penang`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
+        - `central-pahang-omnibus`: `0_dataset_versions`, `0_import_progress`, `calendar`, `routes`, `stop_times`, `stops`, `trips`
       schema:
         type: string
         enum:
@@ -697,6 +802,9 @@ components:
         arrival_times:
           type: [string, "null"]
           description: Aggregated arrival times ordered by trip_id and stop_sequence.
+        departure_times:
+          type: string
+          description: "Aggregated departure times aligned with arrival_times (present for providers with `map_departure_times = true`: `ktmb`, `rapid-rail-kl`)."
     ShapeRouteFeature:
       type: object
       required: [type, geometry, properties]
@@ -738,6 +846,109 @@ components:
         - "$ref": "#/components/schemas/ShapeRouteFeature"
         - "$ref": "#/components/schemas/SegmentRouteFeature"
         - "$ref": "#/components/schemas/StopFeature"
+    ScheduleStopInput:
+      type: object
+      required: [id, name]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        name:
+          type: string
+        lat:
+          type: [number, "null"]
+        lon:
+          type: [number, "null"]
+    ScheduleRouteInput:
+      type: object
+      required: [id, name]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        name:
+          type: string
+        short_name:
+          type: [string, "null"]
+        color:
+          type: [string, "null"]
+          description: "Optional hex color (leading `#` is stripped)."
+        stops:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+          description: Ordered stop IDs along this route direction.
+        departures:
+          type: array
+          items:
+            type: string
+          description: "Departure times in 24-hour (`HH:MM`, `HH:MM:SS`, including `>=24:00`) or 12-hour AM/PM (`6.00AM`, `1:00 PM`) format."
+    ScheduleUploadRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        effective_date:
+          type: [string, "null"]
+          description: "Optional start date (`YYYY-MM-DD` or `YYYYMMDD`, default `19700101`)."
+        end_date:
+          type: [string, "null"]
+          description: "Optional end date (`YYYY-MM-DD` or `YYYYMMDD`, default `20991231`)."
+        days:
+          type: [array, "null"]
+          items:
+            type: string
+          description: "Optional active weekdays (`mon`..`sun` or full names; defaults to all 7 days)."
+        stops:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ScheduleStopInput"
+        routes:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ScheduleRouteInput"
+    ScheduleUploadCounts:
+      type: object
+      required:
+        - routes
+        - stops
+        - calendar
+        - trips
+        - stop_times
+      additionalProperties: false
+      properties:
+        routes:
+          type: integer
+          minimum: 0
+        stops:
+          type: integer
+          minimum: 0
+        calendar:
+          type: integer
+          minimum: 1
+        trips:
+          type: integer
+          minimum: 0
+        stop_times:
+          type: integer
+          minimum: 0
+    ScheduleUploadResponse:
+      type: object
+      required: [provider, version, counts]
+      additionalProperties: false
+      properties:
+        provider:
+          type: string
+        version:
+          type: string
+          description: Deterministic 64-bit FNV-1a hex hash of the uploaded payload.
+        counts:
+          "$ref": "#/components/schemas/ScheduleUploadCounts"
     MapFeatureCollection:
       type: object
       required: [type, features]

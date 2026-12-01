@@ -236,7 +236,9 @@ test("returns map GeoJSON from stop_sequence fallback and shapes", async () => {
     405
   );
   assert.equal((await worker.fetch("/ktmb/map?route_id=")).status, 400);
-  assert.equal((await worker.fetch("/ktmb/map?route_id=missing")).status, 404);
+  const missingRouteRes = await worker.fetch("/ktmb/map?route_id=missing");
+  assert.equal(missingRouteRes.status, 404);
+  assert.deepEqual(await missingRouteRes.json(), { error: "Not found route_id" });
 
   const { DB_KTMB: db } = await worker.getEnv();
   await db.batch([
@@ -285,18 +287,18 @@ test("returns map GeoJSON from stop_sequence fallback and shapes", async () => {
     ktmbStops.map((feature) => ({
       stop_id: feature.properties.stop_id,
       arrival_times: feature.properties.arrival_times,
-      has_departure_times: "departure_times" in feature.properties
+      departure_times: feature.properties.departure_times
     })),
     [
       {
         stop_id: "S",
         arrival_times: "08:09:00, 08:19:00",
-        has_departure_times: false
+        departure_times: "08:10:00, 08:20:00"
       },
       {
         stop_id: "S2",
         arrival_times: "08:14:00",
-        has_departure_times: false
+        departure_times: "08:15:00"
       }
     ]
   );
@@ -319,18 +321,18 @@ test("returns map GeoJSON from stop_sequence fallback and shapes", async () => {
       .map((feature) => ({
         stop_id: feature.properties.stop_id,
         arrival_times: feature.properties.arrival_times,
-        has_departure_times: "departure_times" in feature.properties
+        departure_times: feature.properties.departure_times
       })),
     [
       {
         stop_id: "S",
         arrival_times: "08:09:00, 08:19:00",
-        has_departure_times: false
+        departure_times: "08:10:00, 08:20:00"
       },
       {
         stop_id: "S2",
         arrival_times: "08:14:00",
-        has_departure_times: false
+        departure_times: "08:15:00"
       }
     ]
   );
@@ -348,6 +350,11 @@ test("returns map GeoJSON from stop_sequence fallback and shapes", async () => {
     [101.6, 3.1],
     [101.7, 3.2]
   ]);
+  for (const stop of shapeBody.features.filter(
+    (feature) => feature.properties.kind === "stop"
+  )) {
+    assert.equal("departure_times" in stop.properties, false);
+  }
 
   // Add a second active trip sharing SH1 on U1 to verify unfiltered /map aggregates trip_ids without duplicating geometry.
   const { DB_RAPID_BUS_KL: busDb } = await worker.getEnv();
@@ -377,6 +384,93 @@ test("returns map GeoJSON from stop_sequence fallback and shapes", async () => {
     [101.6, 3.1],
     [101.7, 3.2]
   ]);
+  for (const stop of shapeAllBody.features.filter(
+    (feature) => feature.properties.kind === "stop"
+  )) {
+    assert.equal("departure_times" in stop.properties, false);
+  }
+
+  // Shaped provider with map_departure_times = true (rapid-rail-kl) returns departure_times on filtered and unfiltered /map.
+  await worker.applyD1Migrations("DB_RAPID_RAIL_KL");
+  const { DB_RAPID_RAIL_KL: railDb } = await worker.getEnv();
+  await railDb.batch([
+    railDb
+      .prepare("INSERT INTO agency (agency_id, agency_timezone) VALUES (?, ?)")
+      .bind("RRKL", "Asia/Kuala_Lumpur"),
+    railDb
+      .prepare(
+        "INSERT INTO routes (route_id, agency_id, route_short_name, route_long_name, route_color) VALUES (?, ?, ?, ?, ?)"
+      )
+      .bind("AGL", "RRKL", "AGL", "Ampang Line", "E57200"),
+    railDb
+      .prepare(
+        "INSERT INTO stops (stop_id, stop_name, stop_lat, stop_lon) VALUES (?, ?, ?, ?)"
+      )
+      .bind("AG18", "Ampang", 3.15, 101.76),
+    railDb
+      .prepare(
+        "INSERT INTO stops (stop_id, stop_name, stop_lat, stop_lon) VALUES (?, ?, ?, ?)"
+      )
+      .bind("AG17", "Cahaya", 3.14, 101.75),
+    railDb
+      .prepare(
+        "INSERT INTO shapes (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence) VALUES (?, ?, ?, ?)"
+      )
+      .bind("SH_AGL", 3.15, 101.76, 1),
+    railDb
+      .prepare(
+        "INSERT INTO shapes (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence) VALUES (?, ?, ?, ?)"
+      )
+      .bind("SH_AGL", 3.14, 101.75, 2),
+    railDb
+      .prepare(
+        "INSERT INTO calendar (service_id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind("daily", 1, 1, 1, 1, 1, 1, 1, 20260924, 20260925),
+    railDb
+      .prepare(
+        "INSERT INTO trips (trip_id, route_id, service_id, shape_id, direction_id) VALUES (?, ?, ?, ?, ?)"
+      )
+      .bind("AGL_0", "AGL", "daily", "SH_AGL", 0),
+    railDb
+      .prepare(
+        "INSERT INTO stop_times (route_id, direction_id, trip_id, stop_id, stop_sequence, arrival_time, departure_time) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind("AGL", 0, "AGL_0", "AG18", 1, "6:00:00", "6:00:18"),
+    railDb
+      .prepare(
+        "INSERT INTO stop_times (route_id, direction_id, trip_id, stop_id, stop_sequence, arrival_time, departure_time) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind("AGL", 0, "AGL_0", "AG17", 2, "6:02:03", "6:02:21")
+  ]);
+
+  for (const path of ["/rapid-rail-kl/map?route_id=AGL", "/rapid-rail-kl/map"]) {
+    const railRes = await worker.fetch(path);
+    assert.equal(railRes.status, 200, path);
+    const railBody = await railRes.json();
+    assert.deepEqual(
+      railBody.features
+        .filter((feature) => feature.properties.kind === "stop")
+        .map((feature) => ({
+          stop_id: feature.properties.stop_id,
+          arrival_times: feature.properties.arrival_times,
+          departure_times: feature.properties.departure_times
+        })),
+      [
+        {
+          stop_id: "AG17",
+          arrival_times: "6:02:03",
+          departure_times: "6:02:21"
+        },
+        {
+          stop_id: "AG18",
+          arrival_times: "6:00:00",
+          departure_times: "6:00:18"
+        }
+      ],
+      path
+    );
+  }
 });
 
 test("filters map GeoJSON shapes, fallback segments, and stops by date including calendar_dates exceptions", async () => {
@@ -483,10 +577,17 @@ test("filters map GeoJSON shapes, fallback segments, and stops by date including
     assert.equal(emptyRes.status, 404, emptyDate);
     assert.deepEqual(
       await emptyRes.json(),
-      { error: "Not found route_id" },
+      { error: "Route does not operate on the requested date" },
       emptyDate
     );
   }
+  const multiInactiveRes = await worker.fetch(
+    "/rapid-bus-kl/map?route_id=U1,missing&date=2026-09-26"
+  );
+  assert.equal(multiInactiveRes.status, 404);
+  assert.deepEqual(await multiInactiveRes.json(), {
+    error: "Route does not operate on the requested date"
+  });
 
   // Provider with calendar_dates (ktmb): exception_type 2 removes base service, exception_type 1 adds holiday service.
   const { DB_KTMB: ktmb } = await worker.getEnv();
@@ -936,4 +1037,267 @@ test("serves /sql read-only queries and enforces method", async () => {
     body: "DELETE FROM stops"
   });
   assert.equal(bad.status, 400);
+});
+
+test("PUT /<provider>/schedule uploads manual timetable, serves /map, /data, /status, and purges cache", async () => {
+  await worker.applyD1Migrations("DB_CENTRAL_PAHANG_OMNIBUS");
+
+  const options = await worker.fetch("/central-pahang-omnibus/schedule", { method: "OPTIONS" });
+  assert.equal(options.status, 204);
+  assert.equal(options.headers.get("Access-Control-Allow-Methods"), "GET, POST, PUT, OPTIONS");
+
+  const wrongMethod = await worker.fetch("/central-pahang-omnibus/schedule", { method: "GET" });
+  assert.equal(wrongMethod.status, 405);
+  assert.equal(wrongMethod.headers.get("Allow"), "PUT");
+
+  const automated = await worker.fetch("/ktmb/schedule", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ stops: [], routes: [] })
+  });
+  assert.equal(automated.status, 403);
+
+  const missing = await worker.fetch("/unknown-provider/schedule", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ stops: [], routes: [] })
+  });
+  assert.equal(missing.status, 404);
+
+  const badTime = await worker.fetch("/central-pahang-omnibus/schedule", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      routes: [{ id: "r1", name: "Bad", stops: ["s1"], departures: ["25.00AM"] }]
+    })
+  });
+  assert.equal(badTime.status, 400);
+
+  const swappedCoords = await worker.fetch("/central-pahang-omnibus/schedule", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      stops: [{ id: "bentong", name: "Bentong", lat: 101.908, lon: 3.522 }]
+    })
+  });
+  assert.equal(swappedCoords.status, 400);
+
+  const duplicateRoutes = await worker.fetch("/central-pahang-omnibus/schedule", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      routes: [
+        { id: "dup", name: "Outbound", stops: ["a", "b"], departures: ["06:00"] },
+        { id: "dup", name: "Return", stops: ["b", "a"], departures: ["07:00"] }
+      ]
+    })
+  });
+  assert.equal(duplicateRoutes.status, 400);
+
+  const upload = await worker.fetch("/central-pahang-omnibus/schedule", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      effective_date: "2026-08-15",
+      stops: [
+        { id: "bentong", name: "Bentong", lat: 3.522, lon: 101.908 },
+        { id: "pekeliling", name: "Pekeliling", lat: 3.172, lon: 101.698 }
+      ],
+      routes: [
+        {
+          id: "bentong-pekeliling",
+          name: "Bentong -> Pekeliling",
+          stops: ["bentong", "pekeliling"],
+          departures: ["6.00AM", "1.00PM"]
+        },
+        {
+          id: "pekeliling-bentong",
+          name: "Pekeliling -> Bentong",
+          stops: ["pekeliling", "bentong"],
+          departures: ["7.30AM", "7.30PM"]
+        }
+      ]
+    })
+  });
+  assert.equal(upload.status, 200);
+  const uploaded = await upload.json();
+  assert.equal(uploaded.provider, "central-pahang-omnibus");
+  assert.deepEqual(uploaded.counts, {
+    routes: 2,
+    stops: 2,
+    calendar: 1,
+    trips: 4,
+    stop_times: 8
+  });
+
+  const statusRes = await worker.fetch("/central-pahang-omnibus/status");
+  assert.equal(statusRes.status, 200);
+  const statusRows = await statusRes.json();
+  assert.equal(statusRows.length, 5);
+  assert.ok(statusRows.every((row) => row.Status === 0 && row.CRC === uploaded.version));
+
+  const mapRes = await worker.fetch("/central-pahang-omnibus/map");
+  assert.equal(mapRes.status, 200);
+  const mapBody = await mapRes.json();
+  const routeFeatures = mapBody.features.filter((f) => f.properties.kind === "route");
+  const stopFeatures = mapBody.features.filter((f) => f.properties.kind === "stop");
+  assert.equal(routeFeatures.length, 2);
+  assert.equal(routeFeatures[0].properties.geometry_source, "stop_sequence");
+  const bentongOnOutbound = stopFeatures.find(
+    (f) => f.properties.route_id === "bentong-pekeliling" && f.properties.stop_id === "bentong"
+  );
+  assert.equal(bentongOnOutbound?.properties.arrival_times, "06:00:00, 13:00:00");
+
+  const dataRes = await worker.fetch("/central-pahang-omnibus/data/stop_times?filter=bentong-pekeliling-0001@trip_id&sort=stop_sequence");
+  assert.equal(dataRes.status, 200);
+  const dataBody = await dataRes.json();
+  assert.equal(dataBody.data.length, 2);
+  assert.equal(dataBody.data[0].departure_time, "06:00:00");
+  assert.equal(dataBody.data[1].departure_time, null);
+
+  // Prime filtered per-route /map caches for both the route we will update and the route we will remove.
+  const primeOutbound = await worker.fetch("/central-pahang-omnibus/map?route_id=bentong-pekeliling");
+  assert.equal(primeOutbound.status, 200);
+  await primeOutbound.json();
+  const primeReturn = await worker.fetch("/central-pahang-omnibus/map?route_id=pekeliling-bentong");
+  assert.equal(primeReturn.status, 200);
+  await primeReturn.json();
+
+  // Replace schedule atomically and verify today's cached /map (unfiltered + per-route) and /status reflect the new version.
+  const replace = await worker.fetch("/central-pahang-omnibus/schedule", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      effective_date: "2026-08-15",
+      stops: [
+        { id: "bentong", name: "Bentong", lat: 3.522, lon: 101.908 },
+        { id: "pekeliling", name: "Pekeliling", lat: 3.172, lon: 101.698 }
+      ],
+      routes: [
+        {
+          id: "bentong-pekeliling",
+          name: "Bentong -> Pekeliling",
+          stops: ["bentong", "pekeliling"],
+          departures: ["09:10"]
+        }
+      ]
+    })
+  });
+  assert.equal(replace.status, 200);
+  const replaced = await replace.json();
+  assert.notEqual(replaced.version, uploaded.version);
+
+  const updatedStatusRes = await worker.fetch("/central-pahang-omnibus/status");
+  assert.equal(updatedStatusRes.status, 200);
+  const updatedStatusRows = await updatedStatusRes.json();
+  assert.ok(updatedStatusRows.every((row) => row.Status === 0 && row.CRC === replaced.version));
+
+  const updatedMapRes = await worker.fetch("/central-pahang-omnibus/map");
+  assert.equal(updatedMapRes.status, 200);
+  const updatedMap = await updatedMapRes.json();
+  assert.equal(updatedMap.features.filter((f) => f.properties.kind === "route").length, 1);
+  const updatedStop = updatedMap.features.find(
+    (f) => f.properties.kind === "stop" && f.properties.stop_id === "bentong"
+  );
+  assert.equal(updatedStop?.properties.arrival_times, "09:10:00");
+
+  const updatedOutboundRes = await worker.fetch("/central-pahang-omnibus/map?route_id=bentong-pekeliling");
+  assert.equal(updatedOutboundRes.status, 200);
+  const updatedOutbound = await updatedOutboundRes.json();
+  const updatedOutboundStop = updatedOutbound.features.find(
+    (f) => f.properties.kind === "stop" && f.properties.stop_id === "bentong"
+  );
+  assert.equal(updatedOutboundStop?.properties.arrival_times, "09:10:00");
+
+  const removedReturnRes = await worker.fetch("/central-pahang-omnibus/map?route_id=pekeliling-bentong");
+  assert.equal(removedReturnRes.status, 404);
+});
+
+test("enforces admin auth and 413 byte/row limits on PUT /<provider>/schedule", async () => {
+  const authServer = createTestHarness({
+    workers: [{ configPath: "./test/worker/wrangler.jsonc", env: "auth" }]
+  });
+  try {
+    await authServer.listen();
+    const authWorker = authServer.getWorker("my-gtfs-worker-test-auth");
+    await authWorker.applyD1Migrations("DB_CENTRAL_PAHANG_OMNIBUS");
+
+    const smallBody = JSON.stringify({
+      stops: [{ id: "s1", name: "A" }],
+      routes: [{ id: "r1", name: "R1", stops: ["s1"], departures: ["06:00"] }]
+    });
+
+    const unauth = await authWorker.fetch("/central-pahang-omnibus/schedule", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: smallBody
+    });
+    assert.equal(unauth.status, 401);
+
+    const wrongKey = await authWorker.fetch("/central-pahang-omnibus/schedule", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer wrong" },
+      body: smallBody
+    });
+    assert.equal(wrongKey.status, 401);
+
+    const bearerOk = await authWorker.fetch("/central-pahang-omnibus/schedule", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer test-secret" },
+      body: smallBody
+    });
+    assert.equal(bearerOk.status, 200);
+
+    const headerKeyOk = await authWorker.fetch("/central-pahang-omnibus/schedule", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
+      body: smallBody
+    });
+    assert.equal(headerKeyOk.status, 200);
+
+    const tooManyBytes = await authWorker.fetch("/central-pahang-omnibus/schedule", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
+      body: JSON.stringify({ stops: [{ id: "s1", name: "x".repeat(300) }] })
+    });
+    assert.equal(tooManyBytes.status, 413);
+
+    // Fits within 256 bytes, but expands to 1 route + 0 stops + 1 calendar + 3 trips + 9 stop_times = 14 > 10 rows.
+    const tooManyRows = await authWorker.fetch("/central-pahang-omnibus/schedule", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
+      body: JSON.stringify({
+        routes: [{ id: "r", name: "R", stops: ["a", "b", "c"], departures: ["06:00", "07:00", "08:00"] }]
+      })
+    });
+    assert.equal(tooManyRows.status, 413);
+  } finally {
+    await authServer.close();
+  }
+
+  const noKeyServer = createTestHarness({
+    workers: [{ configPath: "./test/worker/wrangler.jsonc", env: "no_admin_key" }]
+  });
+  try {
+    await noKeyServer.listen();
+    const noKeyWorker = noKeyServer.getWorker("my-gtfs-worker-test-no_admin_key");
+    await noKeyWorker.applyD1Migrations("DB_KTMB");
+    await noKeyWorker.applyD1Migrations("DB_CENTRAL_PAHANG_OMNIBUS");
+
+    // WORKER_ALLOW_ANONYMOUS_SQL=true allows /sql, but must NOT unlock PUT /schedule.
+    const sqlOk = await noKeyWorker.fetch("/ktmb/sql", {
+      method: "POST",
+      body: "SELECT 1 AS ok"
+    });
+    assert.equal(sqlOk.status, 200);
+
+    const scheduleForbidden = await noKeyWorker.fetch("/central-pahang-omnibus/schedule", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stops: [], routes: [] })
+    });
+    assert.equal(scheduleForbidden.status, 403);
+  } finally {
+    await noKeyServer.close();
+  }
 });

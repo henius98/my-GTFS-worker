@@ -72,6 +72,8 @@ WORKER_API_CACHE_TTL_SECONDS = "60"               # Short edge Cache-Control max
 WORKER_MAP_MAX_ROUTES = "20"                      # Maximum distinct route_id values accepted in one /map request (positive integer).
 WORKER_MAP_CACHE_EXPIRE_TIME = "05:00"            # Daily local time (HH:MM in WORKER_DEFAULT_TIMEZONE) when /map edge cache expires.
 WORKER_DEFAULT_TIMEZONE = "Asia/Kuala_Lumpur"     # Default IANA timezone for Worker date and cache-expiry calculations.
+WORKER_SCHEDULE_MAX_BYTES = "1048576"             # Maximum request payload size in bytes for PUT /<provider>/schedule.
+WORKER_SCHEDULE_MAX_ROWS = "5000"                 # Maximum expanded GTFS rows accepted in one PUT /<provider>/schedule upload.
 
 # ─── Provider D1 Databases ──────────────────────────────────────────────────
 # All providers share the same worker, but queries route to the specific D1 database.
@@ -85,7 +87,7 @@ environments_count = 0
 with open(OUTPUT_FILE, "w") as out:
     out.write(header)
 
-    for provider in providers_data.get("providers", []):
+    for provider in providers_data.get("providers", []) + providers_data.get("manual_providers", []):
         name = provider.get("name")
         if not name or provider.get("is_active") is False:
             continue

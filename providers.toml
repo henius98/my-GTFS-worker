@@ -19,6 +19,7 @@ database_id = "11578d7b-8e95-4cd2-a9eb-b79c0a34969c"
 [[providers]]
 name = "ktmb"
 is_active = true
+map_departure_times = true
 static_url = "https://api.data.gov.my/gtfs-static/"
 static_provider = "ktmb"
 database_id = "d7e59044-ef3b-469c-8522-abc18c2304d5"
@@ -33,6 +34,7 @@ database_id = "5554680f-2629-4ffe-87d9-98e11ce68b6c"
 [[providers]]
 name = "rapid-rail-kl"
 is_active = true
+map_departure_times = true
 static_url = "https://api.data.gov.my/gtfs-static/"
 static_provider = "prasarana?category=rapid-rail-kl"
 database_id = "f2ac7f44-6947-4de3-ad31-2f6eba264f09"
@@ -50,3 +52,8 @@ is_active = true
 static_url = "https://api.data.gov.my/gtfs-static/"
 static_provider = "prasarana?category=rapid-bus-penang"
 database_id = "e1f9a85f-152f-41c3-a5d9-08a54509e915"
+
+[[manual_providers]]
+name = "central-pahang-omnibus"
+is_active = true
+database_id = ""

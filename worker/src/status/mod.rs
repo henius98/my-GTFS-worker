@@ -15,7 +15,7 @@ struct ImportProgress {
   updated_at: Option<String>,
 }
 
-fn canonical_cache_key(url: &Url, provider: &str) -> String {
+pub(crate) fn canonical_cache_key(url: &Url, provider: &str) -> String {
   crate::canonical_cache_url(url, provider, "status").to_string()
 }
 

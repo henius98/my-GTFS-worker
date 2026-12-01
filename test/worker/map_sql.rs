@@ -11,6 +11,9 @@ fn database() -> CheckResult<Connection> {
   Ok(db)
 }
 
+#[path = "../../worker/src/map/sql_render.rs"]
+mod sql_render;
+
 fn map_sql(name: &str) -> CheckResult<String> {
   Ok(fs::read_to_string(root().join("worker/src/map/sql").join(name))?)
 }
@@ -29,7 +32,7 @@ fn ktmb_map_queries_deduplicate_and_use_primary_keys() -> CheckResult {
   db.execute("INSERT INTO calendar (service_id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date) VALUES ('SVC', 1, 1, 1, 1, 1, 1, 1, 20260101, 20261231)", [])?;
   db.execute("INSERT INTO trips (trip_id, route_id, service_id, direction_id) VALUES ('T1', 'R1', 'SVC', 0), ('T2', 'R1', 'SVC', 1), ('T3', 'R2', 'SVC', 0)", [])?;
   db.execute(
-    "INSERT INTO stop_times (trip_id, stop_id, stop_sequence, arrival_time, departure_time) VALUES ('T1', 'S1', 1, '08:00:00', '08:00:00'), ('T1', 'S2', 2, '08:10:00', '08:10:00'), ('T2', 'S2', 1, '09:00:00', '09:00:00'), ('T2', 'S1', 2, '09:10:00', '09:10:00'), ('T3', 'S2', 1, '10:00:00', '10:00:00'), ('T3', 'S3', 2, '10:10:00', '10:10:00')",
+    "INSERT INTO stop_times (trip_id, stop_id, stop_sequence, arrival_time, departure_time) VALUES ('T1', 'S1', 1, '08:00:00', '08:01:00'), ('T1', 'S2', 2, '08:10:00', '08:11:00'), ('T2', 'S2', 1, '09:00:00', '09:01:00'), ('T2', 'S1', 2, '09:10:00', '09:11:00'), ('T3', 'S2', 1, '10:00:00', '10:01:00'), ('T3', 'S3', 2, '10:10:00', '10:11:00')",
     [],
   )?;
 
@@ -59,28 +62,30 @@ fn ktmb_map_queries_deduplicate_and_use_primary_keys() -> CheckResult {
   let route_trip_pairs_json = r#"[["R1","T1"],["R1","T2"],["R2","T3"]]"#;
 
   // Reverse trips (S1 -> S2 and S2 -> S1) collapse into one undirected coordinate pair per route in a single materialized scan.
-  let merged_by_route_sql = map_sql("segments_and_stops_by_route.sql")?;
+  let merged_by_route_sql = sql_render::render_segments_and_stops_by_route_sql(&map_sql("segments_and_stops_by_route.sql")?, true);
   let merged_plan = explain_plan(&db, &merged_by_route_sql, &[&route_trip_pairs_json])?;
   assert!(merged_plan.iter().any(|step| step.contains("MATERIALIZE trip_stop_times")), "{merged_plan:?}");
   assert!(merged_plan.iter().any(|step| step.contains("SEARCH stop_times USING PRIMARY KEY (trip_id=?)")), "{merged_plan:?}");
   assert!(merged_plan.iter().any(|step| step.contains("SEARCH stops USING PRIMARY KEY (stop_id=?)")), "{merged_plan:?}");
   let merged_rows = db
     .prepare(&merged_by_route_sql)?
-    .query_map(params![route_trip_pairs_json], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, f64>(4)?, row.get::<_, Option<f64>>(6)?)))?
+    .query_map(params![route_trip_pairs_json], |row| {
+      Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, f64>(4)?, row.get::<_, Option<f64>>(6)?, row.get::<_, Option<String>>(9)?))
+    })?
     .collect::<Result<Vec<_>, _>>()?;
   assert_eq!(
     merged_rows,
     vec![
-      ("segment".into(), "R1".into(), None, 3.1, Some(3.2)),
-      ("segment".into(), "R2".into(), None, 3.2, Some(3.3)),
-      ("stop".into(), "R1".into(), Some("S1".into()), 3.1, None),
-      ("stop".into(), "R1".into(), Some("S2".into()), 3.2, None),
-      ("stop".into(), "R2".into(), Some("S2".into()), 3.2, None),
-      ("stop".into(), "R2".into(), Some("S3".into()), 3.3, None),
+      ("segment".into(), "R1".into(), None, 3.1, Some(3.2), None),
+      ("segment".into(), "R2".into(), None, 3.2, Some(3.3), None),
+      ("stop".into(), "R1".into(), Some("S1".into()), 3.1, None, Some("08:01:00, 09:11:00".into())),
+      ("stop".into(), "R1".into(), Some("S2".into()), 3.2, None, Some("08:11:00, 09:01:00".into())),
+      ("stop".into(), "R2".into(), Some("S2".into()), 3.2, None, Some("10:01:00".into())),
+      ("stop".into(), "R2".into(), Some("S3".into()), 3.3, None, Some("10:11:00".into())),
     ]
   );
 
-  let stops_by_route_sql = map_sql("stops_by_route.sql")?;
+  let stops_by_route_sql = sql_render::render_stops_by_route_sql(&map_sql("stops_by_route.sql")?, true);
   let plan = explain_plan(&db, &stops_by_route_sql, &[&route_trip_pairs_json])?;
   assert!(plan.iter().any(|step| step.contains("SEARCH stop_times USING PRIMARY KEY (trip_id=?)")), "{plan:?}");
   assert!(plan.iter().any(|step| step.contains("SEARCH stops USING PRIMARY KEY (stop_id=?)")), "{plan:?}");
@@ -88,47 +93,49 @@ fn ktmb_map_queries_deduplicate_and_use_primary_keys() -> CheckResult {
 
   let filtered_stops = db
     .prepare(&stops_by_route_sql)?
-    .query_map(params![route_trip_pairs_json], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(5)?)))?
+    .query_map(params![route_trip_pairs_json], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(5)?, row.get::<_, Option<String>>(6)?)))?
     .collect::<Result<Vec<_>, _>>()?;
   assert_eq!(
     filtered_stops,
     vec![
-      ("R1".into(), "S1".into(), Some("08:00:00, 09:10:00".into())),
-      ("R1".into(), "S2".into(), Some("08:10:00, 09:00:00".into())),
-      ("R2".into(), "S2".into(), Some("10:00:00".into())),
-      ("R2".into(), "S3".into(), Some("10:10:00".into())),
+      ("R1".into(), "S1".into(), Some("08:00:00, 09:10:00".into()), Some("08:01:00, 09:11:00".into())),
+      ("R1".into(), "S2".into(), Some("08:10:00, 09:00:00".into()), Some("08:11:00, 09:01:00".into())),
+      ("R2".into(), "S2".into(), Some("10:00:00".into()), Some("10:01:00".into())),
+      ("R2".into(), "S3".into(), Some("10:10:00".into()), Some("10:11:00".into())),
     ]
   );
 
-  let all_merged_sql = map_sql("segments_and_stops.sql")?.replace("__ACTIVE_SERVICES__", &active_services);
+  let all_merged_sql = sql_render::render_segments_and_stops_sql(&map_sql("segments_and_stops.sql")?, &active_services, true);
   let all_merged = db
     .prepare(&all_merged_sql)?
-    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, f64>(4)?, row.get::<_, Option<f64>>(6)?)))?
+    .query_map([], |row| {
+      Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, f64>(4)?, row.get::<_, Option<f64>>(6)?, row.get::<_, Option<String>>(10)?))
+    })?
     .collect::<Result<Vec<_>, _>>()?;
   assert_eq!(
     all_merged,
     vec![
-      ("segment".into(), "R1".into(), None, 3.1, Some(3.2)),
-      ("segment".into(), "R2".into(), None, 3.2, Some(3.3)),
-      ("stop".into(), "R1".into(), Some("S1".into()), 3.1, None),
-      ("stop".into(), "R1".into(), Some("S2".into()), 3.2, None),
-      ("stop".into(), "R2".into(), Some("S2".into()), 3.2, None),
-      ("stop".into(), "R2".into(), Some("S3".into()), 3.3, None),
+      ("segment".into(), "R1".into(), None, 3.1, Some(3.2), None),
+      ("segment".into(), "R2".into(), None, 3.2, Some(3.3), None),
+      ("stop".into(), "R1".into(), Some("S1".into()), 3.1, None, Some("08:01:00, 09:11:00".into())),
+      ("stop".into(), "R1".into(), Some("S2".into()), 3.2, None, Some("08:11:00, 09:01:00".into())),
+      ("stop".into(), "R2".into(), Some("S2".into()), 3.2, None, Some("10:01:00".into())),
+      ("stop".into(), "R2".into(), Some("S3".into()), 3.3, None, Some("10:11:00".into())),
     ]
   );
 
-  let all_stops_sql = map_sql("stops.sql")?.replace("__ACTIVE_SERVICES__", &active_services);
+  let all_stops_sql = sql_render::render_stops_sql(&map_sql("stops.sql")?, &active_services, true);
   let all_stops = db
     .prepare(&all_stops_sql)?
-    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(5)?, row.get::<_, Option<String>>(6)?)))?
+    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(5)?, row.get::<_, Option<String>>(6)?, row.get::<_, Option<String>>(7)?)))?
     .collect::<Result<Vec<_>, _>>()?;
   assert_eq!(
     all_stops,
     vec![
-      ("R1".into(), "S1".into(), Some(r#"["T1","T2"]"#.into()), Some("08:00:00, 09:10:00".into())),
-      ("R1".into(), "S2".into(), Some(r#"["T1","T2"]"#.into()), Some("08:10:00, 09:00:00".into())),
-      ("R2".into(), "S2".into(), Some(r#"["T3"]"#.into()), Some("10:00:00".into())),
-      ("R2".into(), "S3".into(), Some(r#"["T3"]"#.into()), Some("10:10:00".into())),
+      ("R1".into(), "S1".into(), Some(r#"["T1","T2"]"#.into()), Some("08:00:00, 09:10:00".into()), Some("08:01:00, 09:11:00".into())),
+      ("R1".into(), "S2".into(), Some(r#"["T1","T2"]"#.into()), Some("08:10:00, 09:00:00".into()), Some("08:11:00, 09:01:00".into())),
+      ("R2".into(), "S2".into(), Some(r#"["T3"]"#.into()), Some("10:00:00".into()), Some("10:01:00".into())),
+      ("R2".into(), "S3".into(), Some(r#"["T3"]"#.into()), Some("10:10:00".into()), Some("10:11:00".into())),
     ]
   );
   Ok(())
@@ -186,16 +193,21 @@ fn map_queries_filter_by_date_with_calendar_and_calendar_dates_exceptions() -> C
   assert_eq!(hol_shape_ids_json, r#"["SH_HOL"]"#);
   let hol_trip_pairs_json = r#"[["U1","T_HOL"]]"#;
 
-  // Out-of-range Monday (2026-10-05): no active trips returns 0 rows.
+  // Out-of-range Monday (2026-10-05): existing route returns 1 row with empty trip/shape arrays; unknown route returns 0 rows.
   let oob_cte = exc_cte(20261005, "monday");
   let oob_trips_sql = route_trips_template.replace("__ACTIVE_SERVICES__", &oob_cte);
-  let oob_trips = db.prepare(&oob_trips_sql)?.query_map(params![r#"["U1"]"#], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
-  assert!(oob_trips.is_empty());
+  let oob_trips = db
+    .prepare(&oob_trips_sql)?
+    .query_map(params![r#"["U1"]"#], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?)))?
+    .collect::<Result<Vec<_>, _>>()?;
+  assert_eq!(oob_trips, vec![("U1".into(), "[]".into(), "[]".into())]);
+  let missing_trips = db.prepare(&oob_trips_sql)?.query_map(params![r#"["NO_SUCH"]"#], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+  assert!(missing_trips.is_empty());
 
   let hol_shapes = db.prepare(&shapes_by_route_sql)?.query_map(params![&hol_shape_ids_json], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
   assert_eq!(hol_shapes, vec!["SH_HOL", "SH_HOL"]);
 
-  let hol_merged_sql = map_sql("segments_and_stops_by_route.sql")?;
+  let hol_merged_sql = sql_render::render_segments_and_stops_by_route_sql(&map_sql("segments_and_stops_by_route.sql")?, false);
   let hol_segments = db
     .prepare(&hol_merged_sql)?
     .query_map(params![hol_trip_pairs_json], |row| {
@@ -204,14 +216,14 @@ fn map_queries_filter_by_date_with_calendar_and_calendar_dates_exceptions() -> C
     .collect::<Result<Vec<_>, _>>()?;
   assert_eq!(hol_segments.into_iter().filter(|row| row.0 == "segment").collect::<Vec<_>>(), vec![("segment".into(), "U1".into(), 3.1, 101.6, Some(3.4), Some(101.9))]);
 
-  let hol_stops_sql = map_sql("stops_by_route.sql")?;
+  let hol_stops_sql = sql_render::render_stops_by_route_sql(&map_sql("stops_by_route.sql")?, false);
   let hol_stops = db
     .prepare(&hol_stops_sql)?
     .query_map(params![hol_trip_pairs_json], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(5)?)))?
     .collect::<Result<Vec<_>, _>>()?;
   assert_eq!(hol_stops, vec![("U1".into(), "S1".into(), Some("10:00:00".into())), ("U1".into(), "S4".into(), Some("10:10:00".into()))]);
 
-  let hol_all_stops_sql = map_sql("stops.sql")?.replace("__ACTIVE_SERVICES__", &hol_cte);
+  let hol_all_stops_sql = sql_render::render_stops_sql(&map_sql("stops.sql")?, &hol_cte, false);
   let hol_all_stops =
     db.prepare(&hol_all_stops_sql)?.query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, Option<String>>(5)?, row.get::<_, Option<String>>(6)?)))?.collect::<Result<Vec<_>, _>>()?;
   assert_eq!(hol_all_stops, vec![("S1".into(), Some(r#"["T_HOL"]"#.into()), Some("10:00:00".into())), ("S4".into(), Some(r#"["T_HOL"]"#.into()), Some("10:10:00".into()))]);

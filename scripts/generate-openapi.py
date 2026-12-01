@@ -80,15 +80,23 @@ def parse_schema_tables(schema_path: Path) -> list[str]:
   return sorted(tables)
 
 
-def load_active_providers() -> list[str]:
+def load_provider_lists() -> tuple[list[str], list[str], list[str]]:
   with (ROOT / "providers.toml").open("rb") as f:
     data = tomllib.load(f)
-  providers: list[str] = []
-  for entry in data.get("providers", []):
-    name = entry.get("name")
-    if name and entry.get("is_active") is not False:
-      providers.append(name)
-  return providers
+  active: list[str] = []
+  manual: list[str] = []
+  map_departure_times: list[str] = []
+  for is_manual, entries in ((False, data.get("providers", [])), (True, data.get("manual_providers", []))):
+    for entry in entries:
+      name = entry.get("name")
+      if not name or entry.get("is_active") is False:
+        continue
+      active.append(name)
+      if is_manual:
+        manual.append(name)
+      if entry.get("map_departure_times") is True:
+        map_departure_times.append(name)
+  return active, manual, map_departure_times
 
 
 def load_workspace_version() -> str:
@@ -104,6 +112,8 @@ def load_worker_vars() -> dict[str, str]:
     "WORKER_MAP_MAX_ROUTES": "20",
     "WORKER_MAP_CACHE_EXPIRE_TIME": "05:00",
     "WORKER_DEFAULT_TIMEZONE": "Asia/Kuala_Lumpur",
+    "WORKER_SCHEDULE_MAX_BYTES": "1048576",
+    "WORKER_SCHEDULE_MAX_ROWS": "5000",
   }
   wrangler_path = ROOT / "wrangler.toml"
   if wrangler_path.exists():
@@ -132,7 +142,8 @@ def load_provider_tables(providers: list[str]) -> dict[str, list[str]]:
 
 def build_openapi_spec() -> dict[str, Any]:
   version = load_workspace_version()
-  providers = load_active_providers()
+  providers, manual_providers, map_departure_times_providers = load_provider_lists()
+  departure_times_providers_text = ", ".join(f"`{provider}`" for provider in map_departure_times_providers)
   provider_tables = load_provider_tables(providers)
   all_tables = sorted({table for tables in provider_tables.values() for table in tables})
   worker_vars = load_worker_vars()
@@ -142,6 +153,8 @@ def build_openapi_spec() -> dict[str, Any]:
   map_max_routes = int(worker_vars["WORKER_MAP_MAX_ROUTES"])
   map_cache_expire_time = worker_vars["WORKER_MAP_CACHE_EXPIRE_TIME"]
   default_timezone = worker_vars["WORKER_DEFAULT_TIMEZONE"]
+  schedule_max_bytes = int(worker_vars["WORKER_SCHEDULE_MAX_BYTES"])
+  schedule_max_rows = int(worker_vars["WORKER_SCHEDULE_MAX_ROWS"])
 
   prod_url = load_bruno_base_url(
     ROOT / "bruno" / "environments" / "Production.bru",
@@ -175,7 +188,7 @@ def build_openapi_spec() -> dict[str, Any]:
       "description": (
         "Serves per-provider GTFS static datasets stored in isolated Cloudflare D1 databases.\n\n"
         "**CORS**: Every response includes `Access-Control-Allow-Origin` from `WORKER_CORS_ALLOW_ORIGIN`. "
-        "`OPTIONS` preflight requests return `204 No Content` with `Access-Control-Allow-Methods: GET, POST, OPTIONS` "
+        "`OPTIONS` preflight requests return `204 No Content` with `Access-Control-Allow-Methods: GET, POST, PUT, OPTIONS` "
         "and `Access-Control-Allow-Headers: Content-Type, Authorization, X-Admin-Key`.\n\n"
         "**Rate limits**: Exceeding the Cloudflare D1 daily row read limit returns `429 Too Many Requests` "
         "with a JSON `ErrorResponse` body."
@@ -190,6 +203,7 @@ def build_openapi_spec() -> dict[str, Any]:
       {"name": "Status", "description": "GTFS import progress per provider."},
       {"name": "Data", "description": "Paginated, filterable GTFS table queries."},
       {"name": "SQL", "description": "Admin-protected read-only SQL queries."},
+      {"name": "Schedule", "description": "Admin-protected manual timetable uploads."},
       {"name": "Map", "description": "GeoJSON transit network routes and stops."},
     ],
     "paths": {
@@ -461,6 +475,99 @@ def build_openapi_spec() -> dict[str, Any]:
           },
         },
       },
+      "/{provider}/schedule": {
+        "parameters": [{"$ref": "#/components/parameters/ManualProvider"}],
+        "put": {
+          "tags": ["Schedule"],
+          "operationId": "replaceProviderSchedule",
+          "summary": "Replace a manual provider's timetable",
+          "description": (
+            "Atomically replaces the GTFS tables (`routes`, `stops`, `calendar`, `trips`, `stop_times`) and "
+            "updates `0_import_progress` and `0_dataset_versions` for a `[[manual_providers]]` provider in one D1 batch.\n\n"
+            f"Enforces `WORKER_SCHEDULE_MAX_BYTES` (`{schedule_max_bytes}` bytes) and `WORKER_SCHEDULE_MAX_ROWS` (`{schedule_max_rows}` expanded rows). "
+            "Requires `WORKER_ADMIN_KEY` via `Authorization: Bearer <key>` or `X-Admin-Key: <key>`."
+          ),
+          "security": [
+            {"BearerAuth": []},
+            {"AdminKeyHeader": []},
+          ],
+          "requestBody": {
+            "required": True,
+            "description": "Simplified departure timetable payload.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/ScheduleUploadRequest"}
+              }
+            },
+          },
+          "responses": {
+            "200": {
+              "description": "Timetable replaced successfully.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ScheduleUploadResponse"}
+                }
+              },
+            },
+            "400": {"$ref": "#/components/responses/BadRequestJson"},
+            "401": {
+              "description": "Missing or invalid admin key.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Unauthorized"},
+                }
+              },
+            },
+            "403": {
+              "description": "`WORKER_ADMIN_KEY` is not configured, or the provider is not configured under `[[manual_providers]]`.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Manual schedule upload is only allowed for manual providers"},
+                }
+              },
+            },
+            "404": {
+              "description": "Provider does not exist or its D1 database binding is unavailable.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Provider 'unknown' not found or DB not bound"},
+                }
+              },
+            },
+            "405": {
+              "description": "Method not allowed. Only `PUT` is accepted.",
+              "headers": {
+                "Access-Control-Allow-Origin": cors_header_ref,
+                "Allow": allow_header_ref,
+              },
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Method not allowed"},
+                }
+              },
+            },
+            "413": {
+              "description": "Request body exceeds `WORKER_SCHEDULE_MAX_BYTES` or expanded rows exceed `WORKER_SCHEDULE_MAX_ROWS`.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                }
+              },
+            },
+            "429": {"$ref": "#/components/responses/RateLimitExceeded"},
+            "500": {"$ref": "#/components/responses/InternalServerError"},
+          },
+        },
+      },
       "/{provider}/map": {
         "parameters": [{"$ref": "#/components/parameters/Provider"}],
         "get": {
@@ -565,6 +672,17 @@ def build_openapi_spec() -> dict[str, Any]:
             "enum": providers,
           },
           "example": providers[0] if providers else "ktmb",
+        },
+        "ManualProvider": {
+          "name": "provider",
+          "in": "path",
+          "required": True,
+          "description": "Active manual provider identifier (`[[manual_providers]]` in `providers.toml`, matched case-insensitively).",
+          "schema": {
+            "type": "string",
+            **({"enum": manual_providers} if manual_providers else {}),
+          },
+          "example": manual_providers[0] if manual_providers else "central-pahang-omnibus",
         },
         "Table": {
           "name": "table",
@@ -848,6 +966,13 @@ def build_openapi_spec() -> dict[str, Any]:
               "description": "Ordered GTFS trip_ids aligned with arrival_times (present on unfiltered /map responses).",
             },
             "arrival_times": {"type": ["string", "null"], "description": "Aggregated arrival times ordered by trip_id and stop_sequence."},
+            "departure_times": {
+              "type": "string",
+              "description": (
+                "Aggregated departure times aligned with arrival_times"
+                + (f" (present for providers with `map_departure_times = true`: {departure_times_providers_text})." if departure_times_providers_text else ".")
+              ),
+            },
           },
         },
         "ShapeRouteFeature": {
@@ -886,6 +1011,75 @@ def build_openapi_spec() -> dict[str, Any]:
             {"$ref": "#/components/schemas/SegmentRouteFeature"},
             {"$ref": "#/components/schemas/StopFeature"},
           ]
+        },
+        "ScheduleStopInput": {
+          "type": "object",
+          "required": ["id", "name"],
+          "additionalProperties": False,
+          "properties": {
+            "id": {"type": "string", "minLength": 1, "maxLength": 256},
+            "name": {"type": "string"},
+            "lat": {"type": ["number", "null"]},
+            "lon": {"type": ["number", "null"]},
+          },
+        },
+        "ScheduleRouteInput": {
+          "type": "object",
+          "required": ["id", "name"],
+          "additionalProperties": False,
+          "properties": {
+            "id": {"type": "string", "minLength": 1, "maxLength": 256},
+            "name": {"type": "string"},
+            "short_name": {"type": ["string", "null"]},
+            "color": {"type": ["string", "null"], "description": "Optional hex color (leading `#` is stripped)."},
+            "stops": {
+              "type": "array",
+              "items": {"type": "string", "minLength": 1, "maxLength": 256},
+              "description": "Ordered stop IDs along this route direction.",
+            },
+            "departures": {
+              "type": "array",
+              "items": {"type": "string"},
+              "description": "Departure times in 24-hour (`HH:MM`, `HH:MM:SS`, including `>=24:00`) or 12-hour AM/PM (`6.00AM`, `1:00 PM`) format.",
+            },
+          },
+        },
+        "ScheduleUploadRequest": {
+          "type": "object",
+          "additionalProperties": False,
+          "properties": {
+            "effective_date": {"type": ["string", "null"], "description": "Optional start date (`YYYY-MM-DD` or `YYYYMMDD`, default `19700101`)."},
+            "end_date": {"type": ["string", "null"], "description": "Optional end date (`YYYY-MM-DD` or `YYYYMMDD`, default `20991231`)."},
+            "days": {
+              "type": ["array", "null"],
+              "items": {"type": "string"},
+              "description": "Optional active weekdays (`mon`..`sun` or full names; defaults to all 7 days).",
+            },
+            "stops": {"type": "array", "items": {"$ref": "#/components/schemas/ScheduleStopInput"}},
+            "routes": {"type": "array", "items": {"$ref": "#/components/schemas/ScheduleRouteInput"}},
+          },
+        },
+        "ScheduleUploadCounts": {
+          "type": "object",
+          "required": ["routes", "stops", "calendar", "trips", "stop_times"],
+          "additionalProperties": False,
+          "properties": {
+            "routes": {"type": "integer", "minimum": 0},
+            "stops": {"type": "integer", "minimum": 0},
+            "calendar": {"type": "integer", "minimum": 1},
+            "trips": {"type": "integer", "minimum": 0},
+            "stop_times": {"type": "integer", "minimum": 0},
+          },
+        },
+        "ScheduleUploadResponse": {
+          "type": "object",
+          "required": ["provider", "version", "counts"],
+          "additionalProperties": False,
+          "properties": {
+            "provider": {"type": "string"},
+            "version": {"type": "string", "description": "Deterministic 64-bit FNV-1a hex hash of the uploaded payload."},
+            "counts": {"$ref": "#/components/schemas/ScheduleUploadCounts"},
+          },
         },
         "MapFeatureCollection": {
           "type": "object",

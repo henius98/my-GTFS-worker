@@ -33,7 +33,7 @@ PROVIDERS=$(python3 -c "
 import sys, re
 try:
     with open('$PROVIDERS_FILE', 'r') as f:
-        blocks = f.read().split('[[providers]]')
+        blocks = re.split(r'\[\[(?:manual_)?providers\]\]', f.read())
     for block in blocks[1:]:
         name_match = re.search(r'name\s*=\s*\"([^\"]+)\"', block)
         if name_match:
@@ -50,8 +50,8 @@ for PROVIDER in $PROVIDERS; do
   DB_ID=$(python3 -c "
 import sys, re
 with open('$PROVIDERS_FILE', 'r') as f:
-    blocks = f.read().split('[[providers]]')
-for block in blocks:
+    blocks = re.split(r'\[\[(?:manual_)?providers\]\]', f.read())
+for block in blocks[1:]:
     name_match = re.search(r'name\s*=\s*\"([^\"]+)\"', block)
     if name_match and name_match.group(1) == '$PROVIDER':
         db_match = re.search(r'database_id\s*=\s*\"([^\"]+)\"', block)
@@ -124,20 +124,23 @@ import sys, re
 with open('$PROVIDERS_FILE', 'r') as f:
     content = f.read()
 
-blocks = content.split('[[providers]]')
-new_blocks = [blocks[0]]
+parts = re.split(r'(\[\[(?:manual_)?providers\]\])', content)
+new_parts = [parts[0]]
 
-for block in blocks[1:]:
+for i in range(1, len(parts), 2):
+    header = parts[i]
+    block = parts[i + 1] if i + 1 < len(parts) else ''
     name_match = re.search(r'name\s*=\s*\"([^\"]+)\"', block)
     if name_match and name_match.group(1) == '$PROVIDER':
         if re.search(r'database_id\s*=\s*\"[^\"]*\"', block):
             block = re.sub(r'database_id\s*=\s*\"[^\"]*\"', 'database_id = "${DB_ID}"', block)
         else:
             block = block.rstrip() + '\ndatabase_id = "${DB_ID}"\n\n'
-    new_blocks.append(block)
+    new_parts.append(header)
+    new_parts.append(block)
 
 with open('$PROVIDERS_FILE', 'w') as f:
-    f.write('[[providers]]'.join(new_blocks))
+    f.write(''.join(new_parts))
 EOF
   fi
 done

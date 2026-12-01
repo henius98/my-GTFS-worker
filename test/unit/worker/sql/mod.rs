@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::{constant_time_eq, extract_bearer_token};
 
 #[test]
 fn test_strip_sql_strings_replaces_literals_with_whitespace() {

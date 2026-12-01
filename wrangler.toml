@@ -29,6 +29,8 @@ WORKER_API_CACHE_TTL_SECONDS = "60"               # Short edge Cache-Control max
 WORKER_MAP_MAX_ROUTES = "20"                      # Maximum distinct route_id values accepted in one /map request (positive integer).
 WORKER_MAP_CACHE_EXPIRE_TIME = "05:00"            # Daily local time (HH:MM in WORKER_DEFAULT_TIMEZONE) when /map edge cache expires.
 WORKER_DEFAULT_TIMEZONE = "Asia/Kuala_Lumpur"     # Default IANA timezone for Worker date and cache-expiry calculations.
+WORKER_SCHEDULE_MAX_BYTES = "1048576"             # Maximum request payload size in bytes for PUT /<provider>/schedule.
+WORKER_SCHEDULE_MAX_ROWS = "5000"                 # Maximum expanded GTFS rows accepted in one PUT /<provider>/schedule upload.
 
 # ─── Provider D1 Databases ──────────────────────────────────────────────────
 # All providers share the same worker, but queries route to the specific D1 database.
@@ -71,3 +73,9 @@ migrations_dir = "migrations/rapid-bus-kl"
 binding = "DB_RAPID_BUS_PENANG"
 database_id = "e1f9a85f-152f-41c3-a5d9-08a54509e915"
 migrations_dir = "migrations/rapid-bus-penang"
+
+# ── central-pahang-omnibus ─────────────────────────────────────────────────────────────
+[[d1_databases]]
+binding = "DB_CENTRAL_PAHANG_OMNIBUS"
+database_id = ""
+migrations_dir = "migrations/central-pahang-omnibus"

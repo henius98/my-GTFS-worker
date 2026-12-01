@@ -7,6 +7,8 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use worker::{Cache, Context, D1PreparedStatement, D1Result, D1Type, Env, Method, Request, Response, Result, Url};
 
+mod sql_render;
+
 use crate::database::{self, ProviderDb};
 
 #[derive(Deserialize)]
@@ -46,6 +48,8 @@ struct StopPoint {
   #[serde(default)]
   trip_ids_json: Option<String>,
   arrival_times: Option<String>,
+  #[serde(default)]
+  departure_times: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +122,8 @@ enum FeatureProperties<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     trip_ids: Option<Vec<String>>,
     arrival_times: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    departure_times: Option<String>,
   },
 }
 
@@ -151,6 +157,22 @@ fn route_trips_sql(provider: &str, active_services: &str, has_shapes: bool) -> S
   ROUTE_TRIPS_SQL.replace("__ACTIVE_SERVICES__", active_services).replace("__ROUTE_COLUMNS__", &route_columns).replace("__SHAPE_IDS_EXPR__", shape_ids_expr)
 }
 
+fn stops_sql(active_services: &str, include_departure_times: bool) -> String {
+  sql_render::render_stops_sql(STOPS_SQL, active_services, include_departure_times)
+}
+
+fn stops_by_route_sql(include_departure_times: bool) -> String {
+  sql_render::render_stops_by_route_sql(STOPS_BY_ROUTE_SQL, include_departure_times)
+}
+
+fn segments_and_stops_sql(active_services: &str, include_departure_times: bool) -> String {
+  sql_render::render_segments_and_stops_sql(SEGMENTS_AND_STOPS_SQL, active_services, include_departure_times)
+}
+
+fn segments_and_stops_by_route_sql(include_departure_times: bool) -> String {
+  sql_render::render_segments_and_stops_by_route_sql(SEGMENTS_AND_STOPS_BY_ROUTE_SQL, include_departure_times)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ServiceDate {
   yyyymmdd: i32,
@@ -168,7 +190,7 @@ impl ServiceDate {
       Weekday::Sat => "saturday",
       Weekday::Sun => "sunday",
     };
-    Self { yyyymmdd: date.year() * 10_000 + (date.month() as i32) * 100 + (date.day() as i32), weekday }
+    Self { yyyymmdd: crate::date_to_yyyymmdd(date), weekday }
   }
 }
 
@@ -180,20 +202,7 @@ struct MapParams {
 
 fn parse_service_date(value: &str) -> std::result::Result<ServiceDate, (u16, &'static str)> {
   const INVALID_DATE: (u16, &str) = (400, "Invalid date; expected YYYY-MM-DD or YYYYMMDD");
-  let trimmed = value.trim();
-  let bytes = trimmed.as_bytes();
-  let (y, m, d) = match bytes.len() {
-    8 if bytes.iter().all(u8::is_ascii_digit) => (&trimmed[0..4], &trimmed[4..6], &trimmed[6..8]),
-    10 if bytes[4] == b'-' && bytes[7] == b'-' && bytes[..4].iter().chain(&bytes[5..7]).chain(&bytes[8..10]).all(u8::is_ascii_digit) => (&trimmed[0..4], &trimmed[5..7], &trimmed[8..10]),
-    _ => return Err(INVALID_DATE),
-  };
-  let year: i32 = y.parse().map_err(|_| INVALID_DATE)?;
-  let month: u32 = m.parse().map_err(|_| INVALID_DATE)?;
-  let day: u32 = d.parse().map_err(|_| INVALID_DATE)?;
-  if year < 1000 {
-    return Err(INVALID_DATE);
-  }
-  let date = NaiveDate::from_ymd_opt(year, month, day).ok_or(INVALID_DATE)?;
+  let date = crate::parse_date(value).ok_or(INVALID_DATE)?;
   Ok(ServiceDate::from_naive_date(date))
 }
 
@@ -235,6 +244,10 @@ fn parse_params(url: &Url, default_date: ServiceDate, max_routes: usize) -> std:
     }
   }
   Ok(MapParams { route_ids: route_ids.unwrap_or_default(), date: date.unwrap_or(default_date) })
+}
+
+pub(crate) fn cache_key_for_date(url: &Url, provider: &str, route_id: Option<&str>, date: NaiveDate) -> String {
+  route_cache_key(url, provider, route_id, ServiceDate::from_naive_date(date))
 }
 
 fn route_cache_key(url: &Url, provider: &str, route_id: Option<&str>, date: ServiceDate) -> String {
@@ -327,6 +340,12 @@ struct MapData {
   stops: Vec<StopPoint>,
 }
 
+enum FilteredRoutes {
+  Active(MapData),
+  NoActiveTrips,
+  NotFound,
+}
+
 fn collect_segments_and_stops(rows: Vec<SegmentOrStop>) -> (RouteSegments, Vec<StopPoint>) {
   let mut segments: RouteSegments = BTreeMap::new();
   let mut stops = Vec::new();
@@ -384,7 +403,14 @@ fn build_features<'a>(routes: &'a HashMap<String, MapRoute>, paths: RoutePaths, 
       features.push(Feature {
         kind: "Feature",
         geometry: Geometry::Point(position),
-        properties: FeatureProperties::Stop { route_id: stop.route_id, stop_id: stop.stop_id, stop_name: stop.stop_name, trip_ids, arrival_times: stop.arrival_times },
+        properties: FeatureProperties::Stop {
+          route_id: stop.route_id,
+          stop_id: stop.stop_id,
+          stop_name: stop.stop_name,
+          trip_ids,
+          arrival_times: stop.arrival_times,
+          departure_times: stop.departure_times,
+        },
       });
     }
   }
@@ -419,7 +445,7 @@ fn merge_route_features(by_route: BTreeMap<String, Vec<serde_json::Value>>) -> V
   route_features
 }
 
-async fn query_filtered_routes(db: &ProviderDb, provider: &str, route_ids: &[String], active_services: &str, has_shapes: bool) -> Result<Option<MapData>> {
+async fn query_filtered_routes(db: &ProviderDb, provider: &str, route_ids: &[String], active_services: &str, has_shapes: bool) -> Result<Option<FilteredRoutes>> {
   let query_sql = route_trips_sql(provider, active_services, has_shapes);
   let route_ids_json = serde_json::to_string(route_ids)?;
   // Validate the requested route_ids via primary key before scanning trips, and fetch active trip_id/shape_id once for reuse.
@@ -430,7 +456,7 @@ async fn query_filtered_routes(db: &ProviderDb, provider: &str, route_ids: &[Str
   }
   let matched_routes = route_result.results::<RouteWithTrips>()?;
   if matched_routes.is_empty() {
-    return Ok(Some(MapData { routes: Vec::new(), paths: BTreeMap::new(), segments: BTreeMap::new(), stops: Vec::new() }));
+    return Ok(Some(FilteredRoutes::NotFound));
   }
 
   let mut route_rows = Vec::with_capacity(matched_routes.len());
@@ -441,6 +467,9 @@ async fn query_filtered_routes(db: &ProviderDb, provider: &str, route_ids: &[Str
 
   for route in matched_routes {
     let trip_ids: Vec<String> = serde_json::from_str(&route.trip_ids_json)?;
+    if trip_ids.is_empty() {
+      continue;
+    }
     let shape_ids: Vec<String> = if has_shapes { serde_json::from_str(&route.shape_ids_json)? } else { Vec::new() };
     if !shape_ids.is_empty() {
       for shape_id in shape_ids {
@@ -458,15 +487,22 @@ async fn query_filtered_routes(db: &ProviderDb, provider: &str, route_ids: &[Str
     route_rows.push(MapRoute { route_id: route.route_id, route_short_name: route.route_short_name, route_long_name: route.route_long_name, route_color: route.route_color });
   }
 
+  if route_rows.is_empty() {
+    return Ok(Some(FilteredRoutes::NoActiveTrips));
+  }
+
+  let include_departure_times = crate::data::schema::include_map_departure_times(provider);
   if !shape_routes.is_empty() {
     let shape_ids: Vec<&str> = shape_routes.keys().map(String::as_str).collect();
     let shape_ids_json = serde_json::to_string(&shape_ids)?;
     let shaped_trips_json = serde_json::to_string(&shaped_trip_pairs)?;
-    let mut statements = vec![("shapes_by_route", prepare_ids_query(db, SHAPES_BY_ROUTE_SQL, &shape_ids_json)?), ("stops_by_route", prepare_ids_query(db, STOPS_BY_ROUTE_SQL, &shaped_trips_json)?)];
+    let stop_sql = stops_by_route_sql(include_departure_times);
+    let mut statements = vec![("shapes_by_route", prepare_ids_query(db, SHAPES_BY_ROUTE_SQL, &shape_ids_json)?), ("stops_by_route", prepare_ids_query(db, &stop_sql, &shaped_trips_json)?)];
     let has_unshaped = !fallback_trip_pairs.is_empty();
     if has_unshaped {
       let unshaped_trips_json = serde_json::to_string(&fallback_trip_pairs)?;
-      statements.push(("segments_and_stops_by_route", prepare_ids_query(db, SEGMENTS_AND_STOPS_BY_ROUTE_SQL, &unshaped_trips_json)?));
+      let unshaped_sql = segments_and_stops_by_route_sql(include_departure_times);
+      statements.push(("segments_and_stops_by_route", prepare_ids_query(db, &unshaped_sql, &unshaped_trips_json)?));
     }
     let mut second_batch = db.batch(statements).await?.into_iter();
     let geometry_result = take_result(&mut second_batch, "geometry")?;
@@ -491,23 +527,25 @@ async fn query_filtered_routes(db: &ProviderDb, provider: &str, route_ids: &[Str
       trips_by_shaped_route.iter().filter(|(rid, _)| !routes_with_paths.contains(rid.as_str())).flat_map(|(rid, tids)| tids.iter().map(move |tid| (rid.as_str(), tid.as_str()))).collect();
     if !missing_shape_trip_pairs.is_empty() {
       let missing_trips_json = serde_json::to_string(&missing_shape_trip_pairs)?;
-      let fallback_stmt = prepare_ids_query(db, SEGMENTS_AND_STOPS_BY_ROUTE_SQL, &missing_trips_json)?;
+      let fallback_sql = segments_and_stops_by_route_sql(false);
+      let fallback_stmt = prepare_ids_query(db, &fallback_sql, &missing_trips_json)?;
       let fallback_result = db.all("segments_and_stops_by_route_fallback", &fallback_stmt).await?;
       if !fallback_result.success() {
         return Ok(None);
       }
       segments.extend(collect_segments_and_stops(fallback_result.results::<SegmentOrStop>()?).0);
     }
-    Ok(Some(MapData { routes: route_rows, paths, segments, stops }))
+    Ok(Some(FilteredRoutes::Active(MapData { routes: route_rows, paths, segments, stops })))
   } else {
     let all_trips_json = serde_json::to_string(&fallback_trip_pairs)?;
-    let merged_stmt = prepare_ids_query(db, SEGMENTS_AND_STOPS_BY_ROUTE_SQL, &all_trips_json)?;
+    let merged_sql = segments_and_stops_by_route_sql(include_departure_times);
+    let merged_stmt = prepare_ids_query(db, &merged_sql, &all_trips_json)?;
     let merged_result = db.all("segments_and_stops_by_route", &merged_stmt).await?;
     if !merged_result.success() {
       return Ok(None);
     }
     let (segments, stops) = collect_segments_and_stops(merged_result.results::<SegmentOrStop>()?);
-    Ok(Some(MapData { routes: route_rows, paths: BTreeMap::new(), segments, stops }))
+    Ok(Some(FilteredRoutes::Active(MapData { routes: route_rows, paths: BTreeMap::new(), segments, stops })))
   }
 }
 
@@ -577,27 +615,33 @@ pub async fn handle(req: &Request, env: &Env, ctx: Context, url: &Url, provider:
       }
     }
 
+    let mut has_inactive_route = false;
     if !missing_route_ids.is_empty() {
       let active_services = active_services_cte(date, crate::data::schema::has_column(provider, "calendar_dates", "service_id"));
       let has_shapes = crate::data::schema::has_column(provider, "shapes", "shape_id") && crate::data::schema::has_column(provider, "trips", "shape_id");
-      let Some(MapData { routes, paths, segments, stops }) = query_filtered_routes(&db, provider, &missing_route_ids, &active_services, has_shapes).await? else {
-        return crate::json_error(503, "Map data is unavailable");
-      };
-      let routes_map: HashMap<String, MapRoute> = routes.into_iter().map(|route| (route.route_id.clone(), route)).collect();
-      let fetched_by_route = group_features_by_route(&routes_map, paths, segments, stops);
-      let mut cache_writes = Vec::with_capacity(fetched_by_route.len());
-      for (route_id, route_features) in fetched_by_route {
-        let route_values: Vec<serde_json::Value> = route_features.iter().map(serde_json::to_value).collect::<std::result::Result<_, _>>()?;
-        let mut route_response = Response::from_json(&FeatureCollection { kind: "FeatureCollection", features: &route_values })?;
-        route_response.headers_mut().set("Cache-Control", &cache_control)?;
-        cache_writes.push((route_cache_key(url, provider, Some(&route_id), date), route_response));
-        features_by_route.insert(route_id, route_values);
+      match query_filtered_routes(&db, provider, &missing_route_ids, &active_services, has_shapes).await? {
+        None => return crate::json_error(503, "Map data is unavailable"),
+        Some(FilteredRoutes::NotFound) => {}
+        Some(FilteredRoutes::NoActiveTrips) => has_inactive_route = true,
+        Some(FilteredRoutes::Active(MapData { routes, paths, segments, stops })) => {
+          let routes_map: HashMap<String, MapRoute> = routes.into_iter().map(|route| (route.route_id.clone(), route)).collect();
+          let fetched_by_route = group_features_by_route(&routes_map, paths, segments, stops);
+          let mut cache_writes = Vec::with_capacity(fetched_by_route.len());
+          for (route_id, route_features) in fetched_by_route {
+            let route_values: Vec<serde_json::Value> = route_features.iter().map(serde_json::to_value).collect::<std::result::Result<_, _>>()?;
+            let mut route_response = Response::from_json(&FeatureCollection { kind: "FeatureCollection", features: &route_values })?;
+            route_response.headers_mut().set("Cache-Control", &cache_control)?;
+            cache_writes.push((route_cache_key(url, provider, Some(&route_id), date), route_response));
+            features_by_route.insert(route_id, route_values);
+          }
+          cache_responses(&ctx, cache_writes);
+        }
       }
-      cache_responses(&ctx, cache_writes);
     }
 
     if features_by_route.is_empty() {
-      return crate::json_error(404, "Not found route_id");
+      let message = if has_inactive_route { "Route does not operate on the requested date" } else { "Not found route_id" };
+      return crate::json_error(404, message);
     }
     let features = merge_route_features(features_by_route);
     let mut response = Response::from_json(&FeatureCollection { kind: "FeatureCollection", features })?;
@@ -620,18 +664,18 @@ pub async fn handle(req: &Request, env: &Env, ctx: Context, url: &Url, provider:
   let has_shapes = crate::data::schema::has_column(provider, "shapes", "shape_id") && crate::data::schema::has_column(provider, "trips", "shape_id");
 
   let MapData { routes: route_result, paths, segments, stops } = if !route_ids.is_empty() {
-    let Some(data) = query_filtered_routes(&db, provider, &route_ids, &active_services, has_shapes).await? else {
-      return crate::json_error(503, "Map data is unavailable");
-    };
-    if data.routes.is_empty() {
-      return crate::json_error(404, "Not found route_id");
+    match query_filtered_routes(&db, provider, &route_ids, &active_services, has_shapes).await? {
+      None => return crate::json_error(503, "Map data is unavailable"),
+      Some(FilteredRoutes::NotFound) => return crate::json_error(404, "Not found route_id"),
+      Some(FilteredRoutes::NoActiveTrips) => return crate::json_error(404, "Route does not operate on the requested date"),
+      Some(FilteredRoutes::Active(data)) => data,
     }
-    data
   } else {
     let route_sql = route_select_sql(provider);
+    let include_departure_times = crate::data::schema::include_map_departure_times(provider);
     if has_shapes {
       let shape_sql = SHAPES_SQL.replace("__ACTIVE_SERVICES__", &active_services);
-      let stop_sql = STOPS_SQL.replace("__ACTIVE_SERVICES__", &active_services);
+      let stop_sql = stops_sql(&active_services, include_departure_times);
       let mut batch = db.batch(vec![("routes", db.prepare(&route_sql)), ("shapes", db.prepare(&shape_sql)), ("stops", db.prepare(&stop_sql))]).await?.into_iter();
       let route_result = take_result(&mut batch, "routes")?;
       let geometry_result = take_result(&mut batch, "geometry")?;
@@ -641,7 +685,7 @@ pub async fn handle(req: &Request, env: &Env, ctx: Context, url: &Url, provider:
       }
       let paths = collect_paths(geometry_result.results::<ShapePoint>()?)?;
       let segments = if paths.is_empty() {
-        let fallback_sql = SEGMENTS_AND_STOPS_SQL.replace("__ACTIVE_SERVICES__", &active_services);
+        let fallback_sql = segments_and_stops_sql(&active_services, false);
         let fallback_stmt = db.prepare(&fallback_sql);
         let fallback_result = db.all("segments_and_stops_fallback", &fallback_stmt).await?;
         if !fallback_result.success() {
@@ -653,7 +697,7 @@ pub async fn handle(req: &Request, env: &Env, ctx: Context, url: &Url, provider:
       };
       MapData { routes: route_result.results::<MapRoute>()?, paths, segments, stops: stop_result.results::<StopPoint>()? }
     } else {
-      let merged_sql = SEGMENTS_AND_STOPS_SQL.replace("__ACTIVE_SERVICES__", &active_services);
+      let merged_sql = segments_and_stops_sql(&active_services, include_departure_times);
       let mut batch = db.batch(vec![("routes", db.prepare(&route_sql)), ("segments_and_stops", db.prepare(&merged_sql))]).await?.into_iter();
       let route_result = take_result(&mut batch, "routes")?;
       let merged_result = take_result(&mut batch, "segments_and_stops")?;
