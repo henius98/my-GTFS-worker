@@ -127,7 +127,7 @@ function runImporter(extraEnv) {
       ...process.env,
       CLOUDFLARE_ACCOUNT_ID: "local-account",
       CLOUDFLARE_API_TOKEN: "local-token",
-      D1_API_BASE_URL: bridge.baseUrl,
+      D1_API_BASE_URL: bridge?.baseUrl,
       PROVIDERS_CONFIG: providersPath,
       D1_CONCURRENCY_LIMIT: "4",
       D1_DATABASE_CONCURRENCY_LIMIT: "2",
@@ -413,4 +413,400 @@ test("local-d1-importer CLI accepts bare -- separator, new debug flags, scopes b
   );
   assert.match(statusOutput, /\[local-d1\] === DB_KTMB /);
   assert.doesNotMatch(statusOutput, /DB_RAPID_BUS_KL/);
+});
+
+function buildRapidRailKlFixtureFeed() {
+  const agStops = [
+    ["AG18", "AMPANG", 3.150318, 101.760049],
+    ["AG17", "CAHAYA", 3.140575, 101.756677],
+    ["AG16", "CEMPAKA", 3.138324, 101.752979],
+    ["AG15", "PANDAN INDAH", 3.134581, 101.746509],
+    ["AG14", "PANDAN JAYA", 3.130141, 101.739122],
+    ["AG13", "MALURI", 3.12329, 101.727283],
+    ["AG12", "MIHARJA", 3.120973, 101.717922],
+    ["AG11", "CHAN SOW LIN", 3.128105, 101.715637],
+    ["AG10", "PUDU", 3.134879, 101.711957],
+    ["AG9", "HANG TUAH", 3.140012, 101.705984],
+    ["AG8", "PLAZA RAKYAT", 3.144049, 101.702105],
+    ["AG7", "MASJID JAMEK", 3.14927, 101.696377],
+    ["AG6", "BANDARAYA - UOB", 3.155567, 101.694485],
+    ["AG5", "SULTAN ISMAIL", 3.161245, 101.694109],
+    ["AG4", "PWTC", 3.166333, 101.693586],
+    ["AG3", "TITIWANGSA", 3.173497, 101.695367],
+    ["AG2", "SENTUL", 3.178484, 101.695542],
+    ["AG1", "SENTUL TIMUR", 3.185897, 101.695217],
+  ];
+
+  const spStops = [];
+  for (let i = 31; i >= 1; i -= 1) {
+    const t = (31 - i) / 30;
+    const lat = Number((2.996016 + t * (3.185897 - 2.996016)).toFixed(6));
+    const lon = Number((101.575521 + t * (101.695217 - 101.575521)).toFixed(6));
+    spStops.push([`SP${i}`, `SP STATION ${i}`, lat, lon]);
+  }
+
+  const stopLines = ["stop_id,stop_name,stop_lat,stop_lon,category,route_id,geometry,isOKU,status,search"];
+  for (const [id, name, lat, lon] of agStops) {
+    stopLines.push(`${id},${name},${lat},${lon},LRT,AG,[object Object],true,valid,LRT ${name}`);
+  }
+  for (const [id, name, lat, lon] of spStops) {
+    stopLines.push(`${id},${name},${lat},${lon},LRT,PH,[object Object],true,valid,LRT ${name}`);
+  }
+
+  const ag0Schedule = [
+    ["AG18", "6:00:00", "6:00:18"],
+    ["AG17", "6:02:03", "6:02:21"],
+    ["AG16", "6:03:15", "6:03:33"],
+    ["AG15", "6:04:43", "6:05:01"],
+    ["AG14", "6:06:21", "6:06:39"],
+    ["AG13", "6:08:28", "6:08:46"],
+    ["AG12", "6:10:09", "6:10:27"],
+    ["AG11", "6:11:49", "6:12:07"],
+    ["AG10", "6:13:34", "6:13:52"],
+    ["AG9", "6:15:05", "6:15:23"],
+    ["AG8", "6:16:29", "6:16:47"],
+    ["AG7", "6:18:19", "6:18:37"],
+    ["AG6", "6:20:12", "6:20:30"],
+    ["AG5", "6:21:39", "6:21:57"],
+    ["AG4", "6:23:07", "6:23:25"],
+    ["AG3", "6:24:50", "6:25:08"],
+    ["AG2", "6:26:10", "6:26:28"],
+    ["AG1", "6:27:47", "6:28:05"],
+  ];
+
+  const ag1Schedule = [
+    ["AG1", "6:00:00", "6:00:18"],
+    ["AG2", "6:01:37", "6:01:55"],
+    ["AG3", "6:02:57", "6:03:15"],
+    ["AG4", "6:04:40", "6:04:58"],
+    ["AG5", "6:06:08", "6:06:26"],
+    ["AG6", "6:07:35", "6:07:53"],
+    ["AG7", "6:09:28", "6:09:46"],
+    ["AG8", "6:11:18", "6:11:36"],
+    ["AG9", "6:12:42", "6:13:00"],
+    ["AG10", "6:14:13", "6:14:31"],
+    ["AG11", "6:15:58", "6:16:16"],
+    ["AG12", "6:17:32", "6:17:50"],
+    ["AG13", "6:19:16", "6:19:34"],
+    ["AG14", "6:21:22", "6:21:40"],
+    ["AG15", "6:23:01", "6:23:19"],
+    ["AG16", "6:24:31", "6:24:49"],
+    ["AG17", "6:25:45", "6:26:03"],
+    ["AG18", "6:28:02", "6:28:20"],
+  ];
+
+  const fmtTime = (totalSecs) => {
+    const h = Math.floor(totalSecs / 3600);
+    const m = Math.floor((totalSecs % 3600) / 60);
+    const s = totalSecs % 60;
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  };
+
+  const stopTimeLines = ["\uFEFFroute_id,direction_id,trip_id,arrival_time,departure_time,stop_id,stop_sequence"];
+  for (const svc of ["MonFri", "Sat", "Sun"]) {
+    ag0Schedule.forEach(([stopId, arr, dep], idx) => {
+      stopTimeLines.push(`AGL,0,AGL_${svc}_0,${arr},${dep},${stopId},${idx + 1}`);
+    });
+    ag1Schedule.forEach(([stopId, arr, dep], idx) => {
+      stopTimeLines.push(`AGL,1,AGL_${svc}_1,${arr},${dep},${stopId},${idx + 1}`);
+    });
+  }
+  spStops.forEach(([stopId], idx) => {
+    const arr = fmtTime(6 * 3600 + idx * 90);
+    const dep = fmtTime(6 * 3600 + idx * 90 + 18);
+    stopTimeLines.push(`SPL,0,SPL_MonFri_0,${arr},${dep},${stopId},${idx + 1}`);
+  });
+  [...spStops].reverse().forEach(([stopId], idx) => {
+    const arr = fmtTime(6 * 3600 + idx * 90);
+    const dep = fmtTime(6 * 3600 + idx * 90 + 18);
+    stopTimeLines.push(`SPL,1,SPL_MonFri_1,${arr},${dep},${stopId},${idx + 1}`);
+  });
+
+  const shapeLines = [
+    "shape_id,shape_pt_lon,shape_pt_lat,shape_pt_sequence",
+    "shp_AG_0,101.760359,3.150787,1",
+    "shp_AG_0,101.717873,3.121031,2",
+    "shp_AG_0,101.71558,3.127923,3",
+    "shp_AG_0,101.715645,3.128252,4",
+    "shp_AG_0,101.711957,3.134879,5",
+    "shp_AG_0,101.695208,3.186597,6",
+    "shp_AG_1,101.695208,3.186597,1",
+    "shp_AG_1,101.711957,3.134879,2",
+    "shp_AG_1,101.715645,3.128252,3",
+    "shp_AG_1,101.71558,3.127923,4",
+    "shp_AG_1,101.717873,3.121031,5",
+    "shp_AG_1,101.760359,3.150787,6",
+    "shp_PH_0,101.575521,2.996016,1",
+    "shp_PH_0,101.715637,3.128105,2",
+    "shp_PH_0,101.695217,3.185897,3",
+    "shp_PH_1,101.695217,3.185897,1",
+    "shp_PH_1,101.715637,3.128105,2",
+    "shp_PH_1,101.575521,2.996016,3",
+  ];
+
+  return buildZip([
+    ["agency.txt", "agency_id,agency_name,agency_url,agency_timezone,agency_phone,agency_lang\nrapidrail,Rapid Rail,https://myrapid.com.my,Asia/Kuala_Lumpur,03-7885,en\n"],
+    [
+      "calendar.txt",
+      [
+        "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date",
+        "MonFri,1,1,1,1,1,0,0,20260101,20271231",
+        "Sat,0,0,0,0,0,1,0,20260101,20271231",
+        "Sun,0,0,0,0,0,0,1,20260101,20271231",
+      ].join("\n") + "\n",
+    ],
+    [
+      "routes.txt",
+      [
+        "route_id,agency_id,route_short_name,route_long_name,route_desc,route_type,route_color,route_text_color,category,status",
+        "AG,rapidrail,AGL,Ampang Line,Ampang ~ Sentul Timur,1,e57200,FFFFFF,LRT,valid",
+        "PH,rapidrail,SPL,Sri Petaling Line,Putra Height ~ Sentul Timur,1,76232f,FFFFFF,LRT,valid",
+      ].join("\n") + "\n",
+    ],
+    [
+      "trips.txt",
+      [
+        "route_id,service_id,trip_id,trip_headsign,direction_id,shape_id",
+        "AG,MonFri,AGL_MonFri_0,From Ampang to Sentul Timur,0,shp_AG_0",
+        "AG,Sat,AGL_Sat_0,From Ampang to Sentul Timur,0,shp_AG_0",
+        "AG,Sun,AGL_Sun_0,From Ampang to Sentul Timur,0,shp_AG_0",
+        "AG,MonFri,AGL_MonFri_1,From Sentul Timur to Ampang,1,shp_AG_1",
+        "AG,Sat,AGL_Sat_1,From Sentul Timur to Ampang,1,shp_AG_1",
+        "AG,Sun,AGL_Sun_1,From Sentul Timur to Ampang,1,shp_AG_1",
+        "PH,MonFri,SPL_MonFri_0,From Putra Heights to Sentul Timur,0,shp_PH_0",
+        "PH,MonFri,SPL_MonFri_1,From Sentul Timur to Putra Heights,1,shp_PH_1",
+      ].join("\n") + "\n",
+    ],
+    ["stops.txt", `${stopLines.join("\n")}\n`],
+    ["stop_times.txt", `${stopTimeLines.join("\n")}\n`],
+    ["shapes.txt", `${shapeLines.join("\n")}\n`],
+    [
+      "frequencies.txt",
+      [
+        "trip_id     , start_time, end_time, headway_secs",
+        "AGL_MonFri_0, 6:00:00   , 9:00:00 ,          180",
+        "AGL_MonFri_1, 6:00:00   , 9:00:00 ,          180",
+        "SPL_MonFri_0, 6:00:00   , 9:00:00 ,          180",
+        "SPL_MonFri_1, 6:00:00   , 9:00:00 ,          180",
+      ].join("\n") + "\n",
+    ],
+  ]);
+}
+
+test("rapid-rail-kl ingestion normalizes AG line end-to-end across /data/* and /map while preserving PH", async () => {
+  const rrklTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "gtfs-rapid-rail-kl-e2e-"));
+  const rrklPersistDir = path.join(rrklTempDir, "persist");
+  const rrklProvidersPath = path.join(rrklTempDir, "providers.toml");
+  const rrklDbId = "00000000-0000-0000-0000-000000000004";
+  const rrklZip = buildRapidRailKlFixtureFeed();
+
+  let rrklFeedServer;
+  let rrklBridge;
+  let rrklWorker;
+  const rrklFeedRequests = [];
+  try {
+    rrklFeedServer = http.createServer((req, res) => {
+      rrklFeedRequests.push({ url: req.url, ifNoneMatch: req.headers["if-none-match"] ?? null });
+      if (req.headers["if-none-match"] === '"rrkl-v1"') {
+        res.writeHead(304, { ETag: '"rrkl-v1"' });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/zip", "Content-Length": rrklZip.length, ETag: '"rrkl-v1"' });
+      res.end(rrklZip);
+    });
+    await new Promise((resolve) => rrklFeedServer.listen(0, "127.0.0.1", resolve));
+    const { port: rrklFeedPort } = rrklFeedServer.address();
+
+    fs.writeFileSync(
+      rrklProvidersPath,
+      [
+        'budget_provider = "ktmb"',
+        "",
+        "[[providers]]",
+        'name = "ktmb"',
+        "is_active = false",
+        `static_url = "http://127.0.0.1:${rrklFeedPort}/"`,
+        'static_provider = "ktmb"',
+        `database_id = "${ktmbDbId}"`,
+        "",
+        "[[providers]]",
+        'name = "rapid-rail-kl"',
+        "is_active = true",
+        `static_url = "http://127.0.0.1:${rrklFeedPort}/"`,
+        'static_provider = "rapid-rail-kl"',
+        `database_id = "${rrklDbId}"`,
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    fs.mkdirSync(rrklPersistDir, { recursive: true });
+    applyLocalD1Migrations({ configPath: wranglerConfigPath, persistDir: rrklPersistDir, bindings: ["DB_KTMB", "DB_RAPID_RAIL_KL"], quiet: true });
+    rrklBridge = await startLocalD1Bridge({ configPath: wranglerConfigPath, persistDir: rrklPersistDir, quiet: true });
+
+    const importRun = await runImporter({
+      D1_API_BASE_URL: rrklBridge.baseUrl,
+      PROVIDERS_CONFIG: rrklProvidersPath,
+      D1_DAILY_WRITE_LIMIT: "50000",
+    });
+    assert.equal(importRun.code, 0, `rapid-rail-kl import failed:\n${importRun.stdout}\n${importRun.stderr}`);
+    assert.match(importRun.stdout, /\[rapid-rail-kl\] Normalized GTFS feed/);
+    assert.match(importRun.stdout, /\[rapid-rail-kl\] All files staged\. Committing atomic swap for 8 table\(s\)/);
+
+    // Second run sends raw If-None-Match stripped from the versioned ETag and skips cleanly on 304.
+    const secondRun = await runImporter({
+      D1_API_BASE_URL: rrklBridge.baseUrl,
+      PROVIDERS_CONFIG: rrklProvidersPath,
+      D1_DAILY_WRITE_LIMIT: "50000",
+    });
+    assert.equal(secondRun.code, 0, `rapid-rail-kl 304 run failed:\n${secondRun.stdout}\n${secondRun.stderr}`);
+    assert.match(secondRun.stdout, /Feed unchanged and all 8 files are complete\. Skipping\./);
+    assert.equal(rrklFeedRequests.at(-1)?.ifNoneMatch, '"rrkl-v1"');
+
+    await rrklBridge.close();
+    rrklBridge = null;
+
+    rrklWorker = await unstable_startWorker({
+      config: wranglerConfigPath,
+      dev: { persist: rrklPersistDir, remote: false, logLevel: "error" },
+    });
+
+    // 1. /data/routes returns AG with updated route_desc and unchanged PH.
+    const routesRes = await rrklWorker.fetch("http://local/rapid-rail-kl/data/routes");
+    assert.equal(routesRes.status, 200);
+    const { data: routes } = await routesRes.json();
+    const agRoute = routes.find((r) => r.route_id === "AG");
+    const phRoute = routes.find((r) => r.route_id === "PH");
+    assert.equal(agRoute?.route_desc, "Ampang ~ Chan Sow Lin");
+    assert.equal(phRoute?.route_desc, "Putra Height ~ Sentul Timur");
+
+    // 2. /data/trips reflects updated AG headsigns and untouched PH headsigns.
+    const tripsRes = await rrklWorker.fetch("http://local/rapid-rail-kl/data/trips");
+    assert.equal(tripsRes.status, 200);
+    const { data: trips } = await tripsRes.json();
+    assert.equal(trips.find((t) => t.trip_id === "AGL_MonFri_0")?.trip_headsign, "From Ampang to Chan Sow Lin");
+    assert.equal(trips.find((t) => t.trip_id === "AGL_MonFri_1")?.trip_headsign, "From Chan Sow Lin to Ampang");
+    assert.equal(trips.find((t) => t.trip_id === "SPL_MonFri_0")?.trip_headsign, "From Putra Heights to Sentul Timur");
+
+    // 3. /data/frequencies keeps all AGL_* and SPL_* frequency windows unchanged.
+    const freqRes = await rrklWorker.fetch("http://local/rapid-rail-kl/data/frequencies");
+    assert.equal(freqRes.status, 200);
+    const { data: freqs } = await freqRes.json();
+    assert.deepEqual(
+      freqs
+        .map((f) => ({
+          trip_id: f.trip_id.trim(),
+          start_time: f.start_time,
+          end_time: f.end_time,
+          headway_secs: Number(String(f.headway_secs).trim()),
+        }))
+        .sort((a, b) => a.trip_id.localeCompare(b.trip_id)),
+      [
+        { trip_id: "AGL_MonFri_0", start_time: "06:00:00", end_time: "09:00:00", headway_secs: 180 },
+        { trip_id: "AGL_MonFri_1", start_time: "06:00:00", end_time: "09:00:00", headway_secs: 180 },
+        { trip_id: "SPL_MonFri_0", start_time: "06:00:00", end_time: "09:00:00", headway_secs: 180 },
+        { trip_id: "SPL_MonFri_1", start_time: "06:00:00", end_time: "09:00:00", headway_secs: 180 },
+      ],
+    );
+
+    // 4. /data/stop_times verifies every stop & inter-stop delta across all AGL_*_0, AGL_*_1, and SPL_* trips.
+    const expectedAg0 = [
+      ["AG18", 1, "06:00:00", "06:00:18"],
+      ["AG17", 2, "06:02:03", "06:02:21"],
+      ["AG16", 3, "06:03:15", "06:03:33"],
+      ["AG15", 4, "06:04:43", "06:05:01"],
+      ["AG14", 5, "06:06:21", "06:06:39"],
+      ["AG13", 6, "06:08:28", "06:08:46"],
+      ["AG12", 7, "06:10:09", "06:10:27"],
+      ["AG11", 8, "06:11:49", "06:12:07"],
+    ];
+    const expectedAg1 = [
+      ["AG11", 1, "06:00:00", "06:00:18"],
+      ["AG12", 2, "06:01:34", "06:01:52"],
+      ["AG13", 3, "06:03:18", "06:03:36"],
+      ["AG14", 4, "06:05:24", "06:05:42"],
+      ["AG15", 5, "06:07:03", "06:07:21"],
+      ["AG16", 6, "06:08:33", "06:08:51"],
+      ["AG17", 7, "06:09:47", "06:10:05"],
+      ["AG18", 8, "06:12:04", "06:12:22"],
+    ];
+    for (const svc of ["MonFri", "Sat", "Sun"]) {
+      const ag0Res = await rrklWorker.fetch(`http://local/rapid-rail-kl/data/stop_times?filter=AGL_${svc}_0@trip_id&sort=stop_sequence`);
+      assert.equal(ag0Res.status, 200);
+      const { data: ag0Stops } = await ag0Res.json();
+      assert.deepEqual(
+        ag0Stops.map((s) => [s.stop_id, s.stop_sequence, s.arrival_time, s.departure_time]),
+        expectedAg0,
+      );
+
+      const ag1Res = await rrklWorker.fetch(`http://local/rapid-rail-kl/data/stop_times?filter=AGL_${svc}_1@trip_id&sort=stop_sequence`);
+      assert.equal(ag1Res.status, 200);
+      const { data: ag1Stops } = await ag1Res.json();
+      assert.deepEqual(
+        ag1Stops.map((s) => [s.stop_id, s.stop_sequence, s.arrival_time, s.departure_time]),
+        expectedAg1,
+      );
+    }
+
+    const spl0Res = await rrklWorker.fetch("http://local/rapid-rail-kl/data/stop_times?filter=SPL_MonFri_0@trip_id&sort=stop_sequence");
+    assert.equal(spl0Res.status, 200);
+    const { data: spl0Stops } = await spl0Res.json();
+    assert.equal(spl0Stops.length, 31);
+    assert.equal(spl0Stops[0].stop_id, "SP31");
+    assert.equal(spl0Stops[0].arrival_time, "06:00:00");
+    assert.equal(spl0Stops[30].stop_id, "SP1");
+    assert.equal(spl0Stops[30].arrival_time, "06:45:00");
+
+    const spl1Res = await rrklWorker.fetch("http://local/rapid-rail-kl/data/stop_times?filter=SPL_MonFri_1@trip_id&sort=stop_sequence");
+    assert.equal(spl1Res.status, 200);
+    const { data: spl1Stops } = await spl1Res.json();
+    assert.equal(spl1Stops.length, 31);
+    assert.equal(spl1Stops[0].stop_id, "SP1");
+    assert.equal(spl1Stops[0].arrival_time, "06:00:00");
+    assert.equal(spl1Stops[30].stop_id, "SP31");
+    assert.equal(spl1Stops[30].arrival_time, "06:45:00");
+
+    // 5. /map (both unfiltered and ?route_id=AG) returns only AG11-AG18 for AG, with shp_AG_0 ending at AG11 and shp_AG_1 starting at AG11, while PH retains SP1-SP31 and full polylines.
+    for (const mapPath of ["/rapid-rail-kl/map", "/rapid-rail-kl/map?route_id=AG"]) {
+      const mapRes = await rrklWorker.fetch(`http://local${mapPath}`);
+      assert.equal(mapRes.status, 200);
+      const collection = await mapRes.json();
+      assert.equal(collection.type, "FeatureCollection");
+
+      const agStopFeatures = collection.features.filter((f) => f.properties.kind === "stop" && f.properties.route_id === "AG");
+      assert.deepEqual(
+        agStopFeatures.map((f) => f.properties.stop_id).sort(),
+        ["AG11", "AG12", "AG13", "AG14", "AG15", "AG16", "AG17", "AG18"],
+      );
+
+      const shpAg0 = collection.features.find((f) => f.properties.kind === "route" && f.properties.shape_id === "shp_AG_0");
+      const shpAg1 = collection.features.find((f) => f.properties.kind === "route" && f.properties.shape_id === "shp_AG_1");
+      assert.ok(shpAg0 && shpAg1, `missing AG shapes in ${mapPath}`);
+
+      const [ag0EndLon, ag0EndLat] = shpAg0.geometry.coordinates.at(-1);
+      const [ag1StartLon, ag1StartLat] = shpAg1.geometry.coordinates[0];
+      assert.ok(Math.abs(ag0EndLat - 3.128105) < 1e-4 && Math.abs(ag0EndLon - 101.715637) < 1e-4, `shp_AG_0 must end at AG11, got [${ag0EndLon}, ${ag0EndLat}]`);
+      assert.ok(Math.abs(ag1StartLat - 3.128105) < 1e-4 && Math.abs(ag1StartLon - 101.715637) < 1e-4, `shp_AG_1 must start at AG11, got [${ag1StartLon}, ${ag1StartLat}]`);
+
+      if (mapPath === "/rapid-rail-kl/map") {
+        const phStopFeatures = collection.features.filter((f) => f.properties.kind === "stop" && f.properties.route_id === "PH");
+        assert.equal(phStopFeatures.length, 31, "PH must retain all SP1-SP31 stops");
+        assert.ok(phStopFeatures.some((f) => f.properties.stop_id === "SP1"));
+        assert.ok(phStopFeatures.some((f) => f.properties.stop_id === "SP31"));
+
+        const shpPh0 = collection.features.find((f) => f.properties.kind === "route" && f.properties.shape_id === "shp_PH_0");
+        const shpPh1 = collection.features.find((f) => f.properties.kind === "route" && f.properties.shape_id === "shp_PH_1");
+        assert.equal(shpPh0?.geometry.coordinates.length, 3);
+        assert.equal(shpPh1?.geometry.coordinates.length, 3);
+        assert.deepEqual(shpPh0.geometry.coordinates.at(-1), [101.695217, 3.185897]);
+        assert.deepEqual(shpPh1.geometry.coordinates[0], [101.695217, 3.185897]);
+      }
+    }
+  } finally {
+    if (rrklWorker) await rrklWorker.dispose();
+    if (rrklBridge) await rrklBridge.close();
+    if (rrklFeedServer) await new Promise((resolve) => rrklFeedServer.close(resolve));
+    fs.rmSync(rrklTempDir, { recursive: true, force: true });
+  }
 });

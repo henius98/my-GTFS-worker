@@ -37,9 +37,5 @@ pub(crate) fn render_segments_and_stops_by_route_sql(template: &str, include_dep
   } else {
     ("", "", "", "")
   };
-  template
-    .replace("__DEPARTURE_TIMES_COL__", col)
-    .replace("__DEPARTURE_TIMES_AGG__", agg)
-    .replace("__DEPARTURE_TIMES_NULL__", null_col)
-    .replace("__DEPARTURE_TIMES_SELECT__", select)
+  template.replace("__DEPARTURE_TIMES_COL__", col).replace("__DEPARTURE_TIMES_AGG__", agg).replace("__DEPARTURE_TIMES_NULL__", null_col).replace("__DEPARTURE_TIMES_SELECT__", select)
 }

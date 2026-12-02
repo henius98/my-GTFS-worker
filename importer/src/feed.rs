@@ -1,6 +1,7 @@
 use crate::config::RuntimeConfig;
 use crate::d1::BoxFuture;
 use crate::error::ProcessorError;
+use crate::normalize;
 use crate::schema::SchemaCatalog;
 use reqwest::{
   Client, StatusCode,
@@ -137,13 +138,7 @@ impl TemporaryFeed {
     if self.storage.reserve(declared_size).is_err() {
       return Ok(None);
     }
-    let (mut extracted, mut output) = match create_temporary_file_sync(self.storage.clone(), "csv", declared_size) {
-      Ok(created) => created,
-      Err(error) => {
-        self.storage.release(declared_size);
-        return Err(error);
-      }
-    };
+    let (mut extracted, mut output) = create_reserved_temporary_file_sync(self.storage.clone(), "csv", declared_size)?;
 
     let mut limited = std::io::Read::take(entry, declared_size.saturating_add(1));
     let copied = io::copy(&mut limited, &mut output)?;
@@ -227,6 +222,35 @@ impl FeedStore {
     Ok(Some(DownloadedFeed { file: Arc::new(temporary_feed), size, remote_etag: stream.etag }))
   }
 
+  pub(crate) async fn normalize_if_needed(&self, feed: Arc<TemporaryFeed>, provider_name: String) -> Result<Arc<TemporaryFeed>, ProcessorError> {
+    if !normalize::needs_provider_normalization(&provider_name) {
+      return Ok(feed);
+    }
+    let temp_storage = self.temp_storage.clone();
+    let maximum_uncompressed_bytes = self.max_uncompressed_bytes;
+    let maximum_archive_entries = self.max_archive_entries;
+    tokio::task::spawn_blocking(move || {
+      let input = File::open(feed.path())?;
+      let mut buffer = io::Cursor::new(Vec::new());
+      let normalized = normalize::normalize_provider_zip(&provider_name, input, &mut buffer, maximum_uncompressed_bytes, maximum_archive_entries)?;
+      if !normalized {
+        return Ok(feed);
+      }
+      let bytes = buffer.into_inner();
+      let size = u64::try_from(bytes.len()).map_err(|_| io::Error::other("normalized feed size overflowed u64"))?;
+      // Release the superseded raw download before reserving space for the replacement.
+      drop(feed);
+      temp_storage.reserve(size)?;
+      let (normalized_feed, mut output) = create_reserved_temporary_file_sync(temp_storage, "zip", size)?;
+      std::io::Write::write_all(&mut output, &bytes)?;
+      std::io::Write::flush(&mut output)?;
+      drop(output);
+      println!("[{provider_name}] Normalized GTFS feed ({size} bytes)");
+      Ok(Arc::new(normalized_feed))
+    })
+    .await?
+  }
+
   pub(crate) async fn discover_supported_files(
     &self,
     feed: Arc<TemporaryFeed>,
@@ -236,6 +260,21 @@ impl FeedStore {
     let maximum_uncompressed_bytes = self.max_uncompressed_bytes;
     let maximum_archive_entries = self.max_archive_entries;
     tokio::task::spawn_blocking(move || discover_supported_files_sync(&feed, &provider_name, schemas, maximum_uncompressed_bytes, maximum_archive_entries)).await?
+  }
+}
+
+pub(crate) fn is_ignored_archive_entry(entry_name: &str) -> bool {
+  let base_name = entry_name.rsplit('/').next().unwrap_or("");
+  entry_name.contains("__MACOSX") || base_name.starts_with("._")
+}
+
+fn create_reserved_temporary_file_sync(storage: Arc<TempFeedStorage>, extension: &str, reserved_bytes: u64) -> Result<(TemporaryFeed, File), ProcessorError> {
+  match create_temporary_file_sync(storage.clone(), extension, reserved_bytes) {
+    Ok(created) => Ok(created),
+    Err(error) => {
+      storage.release(reserved_bytes);
+      Err(error)
+    }
   }
 }
 
@@ -287,10 +326,10 @@ fn discover_supported_files_sync(
   for index in 0..archive.len() {
     let file = archive.by_index(index)?;
     let csv_file = file.name()?.into_owned();
-    let base_name = csv_file.rsplit('/').next().unwrap_or("");
-    if csv_file.contains("__MACOSX") || base_name.starts_with("._") {
+    if is_ignored_archive_entry(&csv_file) {
       continue;
     }
+    let base_name = csv_file.rsplit('/').next().unwrap_or("");
     let Some(table_name) = base_name.strip_suffix(".txt") else {
       continue;
     };

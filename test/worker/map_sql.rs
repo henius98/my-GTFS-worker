@@ -196,10 +196,8 @@ fn map_queries_filter_by_date_with_calendar_and_calendar_dates_exceptions() -> C
   // Out-of-range Monday (2026-10-05): existing route returns 1 row with empty trip/shape arrays; unknown route returns 0 rows.
   let oob_cte = exc_cte(20261005, "monday");
   let oob_trips_sql = route_trips_template.replace("__ACTIVE_SERVICES__", &oob_cte);
-  let oob_trips = db
-    .prepare(&oob_trips_sql)?
-    .query_map(params![r#"["U1"]"#], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?)))?
-    .collect::<Result<Vec<_>, _>>()?;
+  let oob_trips =
+    db.prepare(&oob_trips_sql)?.query_map(params![r#"["U1"]"#], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?)))?.collect::<Result<Vec<_>, _>>()?;
   assert_eq!(oob_trips, vec![("U1".into(), "[]".into(), "[]".into())]);
   let missing_trips = db.prepare(&oob_trips_sql)?.query_map(params![r#"["NO_SUCH"]"#], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
   assert!(missing_trips.is_empty());

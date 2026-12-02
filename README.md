@@ -77,6 +77,7 @@ my-GTFS-worker/
 │       ├── d1.rs                # Cloudflare D1 REST client, retries & usage telemetry
 │       ├── feed.rs              # Conditional HTTP download, temp-file bounds & ZIP discovery
 │       ├── format.rs            # GTFS time normalization (H:MM:SS -> HH:MM:SS)
+│       ├── normalize/           # Provider-specific upstream GTFS feed normalization (e.g., rapid-rail-kl AG line)
 │       ├── rotation.rs          # Size-based D1 database rotation & retired_databases ledger
 │       ├── schema.rs            # Compile-time SchemaCatalog & positional UPSERT SQL builder
 │       ├── config.rs            # providers.toml & strict fail-fast RuntimeConfig loader

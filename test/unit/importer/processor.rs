@@ -525,3 +525,72 @@ async fn per_database_concurrency_limit_caps_in_flight_batches_below_global_limi
   assert!((1..=2).contains(&peak), "expected per-database peak concurrency in 1..=2, observed {peak}");
   Ok(())
 }
+
+#[tokio::test]
+async fn prepare_provider_normalizes_rapid_rail_kl_feed_before_crc_discovery() -> Result<(), Box<dyn std::error::Error>> {
+  let raw_routes = b"route_id,agency_id,route_short_name,route_long_name,route_desc,route_type\nAG,rapidrail,AGL,Ampang Line,Ampang ~ Sentul Timur,1\n";
+  let raw_zip = zip_bytes(&[("routes.txt", raw_routes)])?;
+  let raw_zip_len = u64::try_from(raw_zip.len())?;
+  let raw_crc = {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&raw_zip))?;
+    let entry = archive.by_name("routes.txt")?;
+    format!("{:08x}", entry.crc32())
+  };
+
+  // Case 1: Existing unversioned ETag in D1 forces an unconditional fetch, normalizes the feed,
+  // reclaims raw temp storage before reserving the replacement, and tags the dataset version.
+  let transport = InMemoryTransport::new();
+  transport.set_database_info(D1DatabaseInfo { name: "gtfs-rapid-rail-kl".to_owned(), file_size: 1024 }, 1);
+  transport.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "ETag": "\"etag-rrkl\"" })])]); // get_dataset_version
+  transport.push_query_response(vec![ok_rows_result(Vec::new())]); // get_files_progress
+  transport.push_query_response(vec![ok_write_result(1), ok_write_result(1), ok_write_result(1)]); // prepare_staging
+
+  let client = D1Client::with_in_memory(transport.clone(), 100, 100);
+  let rotator = DatabaseRotator::new(client.clone(), "providers.toml", 1024 * 1024, 10);
+  let fetcher = InMemoryFeedFetcher::new();
+  fetcher.push_stream("\"etag-rrkl\"", Some(raw_zip_len), vec![raw_zip]);
+  // Tight cap: fits one ZIP at a time, not both raw and normalized simultaneously.
+  let storage = Arc::new(TempFeedStorage::new(raw_zip_len.saturating_add(16)));
+  let feed_store = FeedStore::new(fetcher.clone(), storage.clone(), 1024 * 1024, 1024 * 1024, 64);
+
+  let prepared = prepare_provider(&client, &rotator, &feed_store, test_provider("rapid-rail-kl", "db-rrkl")).await?.ok_or("expected prepared rapid-rail-kl provider")?;
+  assert_eq!(fetcher.recorded_requests(), vec![RecordedFeedRequest { url: "https://example.invalid/rapid-rail-kl".to_owned(), if_none_match: None }]);
+  assert_eq!(prepared.download.remote_etag, "\"etag-rrkl\"+norm-v1");
+  let normalized_disk_size = std::fs::metadata(prepared.download.file.path())?.len();
+  assert_eq!(storage.used_bytes(), normalized_disk_size);
+
+  let mut archive = zip::ZipArchive::new(std::fs::File::open(prepared.download.file.path())?)?;
+  let mut entry = archive.by_name("routes.txt")?;
+  let normalized_crc = format!("{:08x}", entry.crc32());
+  let mut contents = String::new();
+  std::io::Read::read_to_string(&mut entry, &mut contents)?;
+
+  assert_ne!(normalized_crc, raw_crc, "normalized routes.txt must have a distinct CRC");
+  assert!(contents.contains("Ampang ~ Chan Sow Lin"), "expected normalized route_desc, got {contents}");
+  assert!(!contents.contains("Ampang ~ Sentul Timur"));
+  drop(entry);
+  drop(archive);
+  drop(prepared);
+  assert_eq!(storage.used_bytes(), 0);
+
+  // Case 2: Once the versioned ETag is stored, prepare_provider sends raw If-None-Match and skips on 304.
+  let transport2 = InMemoryTransport::new();
+  transport2.set_database_info(D1DatabaseInfo { name: "gtfs-rapid-rail-kl".to_owned(), file_size: 1024 }, 1);
+  transport2.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "ETag": "\"etag-rrkl\"+norm-v1" })])]);
+  transport2.push_query_response(vec![ok_rows_result(vec![serde_json::json!({
+    "FileName": "routes.txt",
+    "CRC": normalized_crc,
+    "LastProcessedLine": 1,
+    "LastProcessedByte": 100,
+    "Status": 0
+  })])]);
+  let client2 = D1Client::with_in_memory(transport2, 100, 100);
+  let rotator2 = DatabaseRotator::new(client2.clone(), "providers.toml", 1024 * 1024, 10);
+  let fetcher2 = InMemoryFeedFetcher::new();
+  fetcher2.push_not_modified();
+  let feed_store2 = FeedStore::new(fetcher2.clone(), Arc::new(TempFeedStorage::new(1024 * 1024)), 1024 * 1024, 1024 * 1024, 64);
+
+  assert!(prepare_provider(&client2, &rotator2, &feed_store2, test_provider("rapid-rail-kl", "db-rrkl")).await?.is_none());
+  assert_eq!(fetcher2.recorded_requests(), vec![RecordedFeedRequest { url: "https://example.invalid/rapid-rail-kl".to_owned(), if_none_match: Some("\"etag-rrkl\"".to_owned()) }]);
+  Ok(())
+}

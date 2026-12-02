@@ -3,6 +3,7 @@ use crate::csv_ingest::{CsvIngestRequest, ingest_csv_file};
 use crate::d1::{Checkpoint, D1Client, D1Error, FileImportStatus, FileProgressUpdate, OrphanStagingCleanup, StagedTableSwap, StagingTableSetup, StoredFileProgress};
 use crate::error::ProcessorError;
 use crate::feed::{DownloadedFeed, FeedStore, TemporaryFeed};
+use crate::normalize;
 use crate::rotation::DatabaseRotator;
 use crate::scheduler::{NamedWorkItem, WaveStepOutcome};
 use crate::schema::SchemaCatalog;
@@ -217,9 +218,10 @@ type FeedDownloadResult = (DownloadedFeed, Option<Vec<StoredFileProgress>>);
 async fn download_provider_feed(d1_client: &D1Client, feed_store: &FeedStore, provider: &ProviderConfig) -> Result<Option<FeedDownloadResult>, ProcessorError> {
   let target_url = format!("{}{}", provider.static_url, provider.static_provider);
   let previous_etag = d1_client.get_dataset_version(&provider.database_id).await?.unwrap_or_default();
+  let if_none_match = normalize::conditional_etag(&provider.name, &previous_etag);
 
   println!("[{}] Fetching GTFS zip from {}", provider.name, target_url);
-  let (download, cached_progress) = match feed_store.download(&target_url, (!previous_etag.is_empty()).then_some(previous_etag.as_str())).await? {
+  let (mut download, cached_progress) = match feed_store.download(&target_url, if_none_match).await? {
     Some(download) => (download, None),
     None => {
       let progress_rows = d1_client.get_files_progress(&provider.database_id).await?;
@@ -235,6 +237,7 @@ async fn download_provider_feed(d1_client: &D1Client, feed_store: &FeedStore, pr
     }
   };
 
+  download.remote_etag = normalize::versioned_dataset_etag(&provider.name, &download.remote_etag);
   if download.remote_etag.is_empty() {
     println!("[{}] Feed supplied no ETag; file CRCs will determine whether work is needed.", provider.name);
   } else if download.remote_etag != previous_etag {
@@ -247,9 +250,11 @@ async fn download_provider_feed(d1_client: &D1Client, feed_store: &FeedStore, pr
 pub(crate) async fn prepare_provider(d1_client: &D1Client, rotator: &DatabaseRotator, feed_store: &FeedStore, mut provider: ProviderConfig) -> Result<Option<PreparedProvider>, ProcessorError> {
   rotator.rotate_if_needed(&mut provider).await?;
 
-  let Some((download, cached_progress)) = download_provider_feed(d1_client, feed_store, &provider).await? else {
+  let Some((mut download, cached_progress)) = download_provider_feed(d1_client, feed_store, &provider).await? else {
     return Ok(None);
   };
+
+  download.file = feed_store.normalize_if_needed(download.file, provider.name.clone()).await?;
 
   let schemas = SchemaCatalog::provider_schemas(&provider.name).unwrap_or(&[]);
   let discovered = feed_store.discover_supported_files(download.file.clone(), provider.name.clone(), schemas).await?;

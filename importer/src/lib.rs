@@ -5,6 +5,7 @@ pub mod d1;
 pub mod error;
 pub mod feed;
 pub(crate) mod format;
+pub(crate) mod normalize;
 pub(crate) mod processor;
 pub(crate) mod rotation;
 pub(crate) mod scheduler;
