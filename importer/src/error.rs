@@ -16,6 +16,8 @@ pub enum ProcessorError {
   Zip(#[from] zip::result::ZipError),
   #[error("CSV error: {0}")]
   Csv(#[from] csv::Error),
+  #[error("Parquet error: {0}")]
+  Parquet(#[from] parquet::errors::ParquetError),
   #[error("I/O error: {0}")]
   Io(#[from] io::Error),
   #[error("JSON error: {0}")]

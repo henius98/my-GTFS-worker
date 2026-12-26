@@ -1,0 +1,32 @@
+meta {
+  name: rapid-rail-kl busyness
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/rapid-rail-kl/busyness
+  body: none
+  auth: none
+}
+
+params:query {
+  ~kind: stations
+  ~day: all
+  ~date: 2026-12-07
+  ~stop_id: KG18A,KJ15
+  ~route_id: KGL
+  ~direction_id: 0
+  ~level: very_high
+  ~sort: busy_score
+}
+
+headers {
+  Accept: application/json
+}
+
+docs {
+  Returns pre-aggregated station gate busyness (kind=stations, default), directional onboard segment load (kind=segments), or both (kind=all) for rapid-rail-kl.
+  Query parameters: kind (stations|segments|all), day (all|weekday|weekend|mon..sun), date (YYYY-MM-DD|YYYYMMDD, mutually exclusive with day), stop_id (CSV, max 50), route_id (CSV), direction_id (0|1, segments/all only), level (low|moderate|high|very_high), sort (busy_score|sequence, sequence for segments/all only).
+  Successful responses are edge-cached for WORKER_API_CACHE_TTL_SECONDS.
+}

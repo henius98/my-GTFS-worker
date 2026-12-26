@@ -28,6 +28,12 @@ zip = { version = "9.8.2", default-features = false, features = [
   "deflate-flate2-zlib-rs",
 ] }
 csv = "1.4.0"
+parquet = { version = "60.2.0", default-features = false, features = [
+  "snap",
+  "zstd",
+  "flate2-zlib-rs",
+  "lz4",
+] }
 
 [profile.release]
 lto = "fat"

@@ -13,7 +13,7 @@ impl Drop for TempFile {
 }
 
 fn test_provider(name: &str, database_id: &str) -> ProviderConfig {
-  ProviderConfig { name: name.to_owned(), is_active: true, static_url: String::new(), static_provider: String::new(), database_id: database_id.to_owned() }
+  ProviderConfig { name: name.to_owned(), is_active: true, static_url: String::new(), static_provider: String::new(), ridership_url: None, database_id: database_id.to_owned() }
 }
 
 fn ok_rows_result(results: Vec<serde_json::Value>) -> D1Result {

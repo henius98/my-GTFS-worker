@@ -11,6 +11,7 @@ serde.workspace = true
 serde_json.workspace = true
 zip.workspace = true
 csv.workspace = true
+parquet.workspace = true
 thiserror.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 toml_edit = { version = "0.25.20", features = ["serde"] }

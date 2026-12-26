@@ -1301,3 +1301,171 @@ test("enforces admin auth and 413 byte/row limits on PUT /<provider>/schedule", 
     await noKeyServer.close();
   }
 });
+
+test("GET /rapid-rail-kl/busyness serves station busyness profiles, filters, and validation", async () => {
+  await worker.applyD1Migrations("DB_RAPID_RAIL_KL");
+  const { DB_RAPID_RAIL_KL: db } = await worker.getEnv();
+  await db.batch([
+    db
+      .prepare("INSERT INTO stops (stop_id, stop_name, stop_lat, stop_lon, route_id) VALUES (?, ?, ?, ?, ?)")
+      .bind("KJ15", "KL SENTRAL", 3.1341, 101.6861, "KJ"),
+    db
+      .prepare("INSERT INTO stops (stop_id, stop_name, stop_lat, stop_lon, route_id) VALUES (?, ?, ?, ?, ?)")
+      .bind("KG18A", "BUKIT BINTANG", 3.1466, 101.7114, "MRT"),
+    db
+      .prepare("INSERT INTO trips (route_id, service_id, trip_id, trip_headsign, direction_id, shape_id) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind("KGL", "MonFri", "KGL_MonFri_0", "From Kwasa Damansara to Kajang", 0, "shp_MRT_0"),
+    db
+      .prepare("INSERT INTO stop_times (route_id, direction_id, trip_id, arrival_time, departure_time, stop_id, stop_sequence) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind("KGL", 0, "KGL_MonFri_0", "06:00:00", "06:00:18", "KG18A", 1),
+    db
+      .prepare("INSERT INTO stops (stop_id, stop_name, stop_lat, stop_lon, route_id) VALUES (?, ?, ?, ?, ?)")
+      .bind("SP1", "SENTUL TIMUR", 3.1862, 101.6952, "PH"),
+    db
+      .prepare(
+        "INSERT INTO station_busyness (day_scope, stop_id, route_id, source_station_code, avg_daily_entries_30d, avg_daily_exits_30d, avg_daily_total_30d, avg_daily_transfers_30d, avg_daily_entries_90d, avg_daily_exits_90d, avg_daily_total_90d, avg_daily_transfers_90d, sample_days_30d, sample_days_90d, busy_score, busy_level, data_as_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind("all", "KJ15", "KJ", "KJ15", 35000.0, 36000.0, 71000.0, 12000.0, 34000.0, 35000.0, 69000.0, 11500.0, 30, 90, 100, "very_high", "2026-12-01"),
+    db
+      .prepare(
+        "INSERT INTO station_busyness (day_scope, stop_id, route_id, source_station_code, avg_daily_entries_30d, avg_daily_exits_30d, avg_daily_total_30d, avg_daily_transfers_30d, avg_daily_entries_90d, avg_daily_exits_90d, avg_daily_total_90d, avg_daily_transfers_90d, sample_days_30d, sample_days_90d, busy_score, busy_level, data_as_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind("all", "KG18A", "KGL", "KG18", 25000.0, 26000.0, 51000.0, 0.0, 24000.0, 25000.0, 49000.0, 0.0, 30, 90, 75, "high", "2026-12-01"),
+    db
+      .prepare(
+        "INSERT INTO station_busyness (day_scope, stop_id, route_id, source_station_code, avg_daily_entries_30d, avg_daily_exits_30d, avg_daily_total_30d, avg_daily_transfers_30d, avg_daily_entries_90d, avg_daily_exits_90d, avg_daily_total_90d, avg_daily_transfers_90d, sample_days_30d, sample_days_90d, busy_score, busy_level, data_as_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind("all", "SP1", "PH", "AG01", 2000.0, 2100.0, 4100.0, 0.0, 1900.0, 2000.0, 3900.0, 0.0, 30, 90, 10, "low", "2026-12-01"),
+    db
+      .prepare(
+        "INSERT INTO station_busyness (day_scope, stop_id, route_id, source_station_code, avg_daily_entries_30d, avg_daily_exits_30d, avg_daily_total_30d, avg_daily_transfers_30d, avg_daily_entries_90d, avg_daily_exits_90d, avg_daily_total_90d, avg_daily_transfers_90d, sample_days_30d, sample_days_90d, busy_score, busy_level, data_as_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind("mon", "KG18A", "KGL", "KG18", 28000.0, 29000.0, 57000.0, 0.0, 27000.0, 28000.0, 55000.0, 0.0, 4, 13, 90, "very_high", "2026-12-01"),
+    db
+      .prepare(
+        "INSERT INTO segment_busyness (day_scope, route_id, direction_id, stop_sequence, from_stop_id, to_stop_id, direction_headsign, avg_daily_onboard_30d, avg_daily_onboard_90d, avg_train_load_30d, avg_train_load_90d, utilization_pct, sample_days_30d, sample_days_90d, busy_score, route_busy_score, busy_level, data_as_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind("all", "KJ", 0, 1, "KJ15", "KG18A", "From Putra Heights to Gombak", 45000.0, 44000.0, 260.0, 255.0, 44.5, 30, 90, 95, 100, "very_high", "2026-12-01"),
+    db
+      .prepare(
+        "INSERT INTO segment_busyness (day_scope, route_id, direction_id, stop_sequence, from_stop_id, to_stop_id, direction_headsign, avg_daily_onboard_30d, avg_daily_onboard_90d, avg_train_load_30d, avg_train_load_90d, utilization_pct, sample_days_30d, sample_days_90d, busy_score, route_busy_score, busy_level, data_as_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind("all", "KJ", 0, 2, "KG18A", "SP1", "From Putra Heights to Gombak", 22000.0, 21000.0, 127.0, 121.0, 21.5, 30, 90, 55, 50, "moderate", "2026-12-01"),
+    db
+      .prepare(
+        "INSERT INTO segment_busyness (day_scope, route_id, direction_id, stop_sequence, from_stop_id, to_stop_id, direction_headsign, avg_daily_onboard_30d, avg_daily_onboard_90d, avg_train_load_30d, avg_train_load_90d, utilization_pct, sample_days_30d, sample_days_90d, busy_score, route_busy_score, busy_level, data_as_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind("all", "KJ", 1, 1, "SP1", "KG18A", "From Gombak to Putra Heights", 38000.0, 37000.0, 219.0, 213.0, 37.2, 30, 90, 82, 75, "high", "2026-12-01")
+  ]);
+
+  // Default request returns day_scope = "all" sorted by busy_score DESC and omits segments.
+  const allRes = await worker.fetch("/rapid-rail-kl/busyness");
+  assert.equal(allRes.status, 200);
+  const allBody = await allRes.json();
+  assert.equal(allBody.provider, "rapid-rail-kl");
+  assert.equal(allBody.day_scope, "all");
+  assert.equal(allBody.data_as_of, "2026-12-01");
+  assert.equal("segments" in allBody, false);
+  assert.deepEqual(
+    allBody.stations.map((s) => s.stop_id),
+    ["KJ15", "KG18A", "SP1"]
+  );
+  assert.equal(allBody.stations[0].busy_level, "very_high");
+  assert.equal(allBody.stations[0].avg_daily_transfers_90d, 11500.0);
+  assert.equal(allBody.stations[1].source_station_code, "KG18");
+  assert.equal(allBody.stations[1].stop_name, "BUKIT BINTANG");
+  assert.equal(allBody.stations[1].route_id, "KGL");
+  assert.equal("data_as_of" in allBody.stations[0], false);
+
+  // kind=segments with direction_id and sort=sequence returns segments in track order with stop names.
+  const segSeqRes = await worker.fetch("/rapid-rail-kl/busyness?kind=segments&route_id=KJ&direction_id=0&sort=sequence");
+  assert.equal(segSeqRes.status, 200);
+  const segSeqBody = await segSeqRes.json();
+  assert.equal("stations" in segSeqBody, false);
+  assert.equal(segSeqBody.data_as_of, "2026-12-01");
+  assert.deepEqual(
+    segSeqBody.segments.map((seg) => [seg.stop_sequence, seg.from_stop_id, seg.to_stop_id, seg.route_busy_score]),
+    [
+      [1, "KJ15", "KG18A", 100],
+      [2, "KG18A", "SP1", 50]
+    ]
+  );
+  assert.equal(segSeqBody.segments[0].from_stop_name, "KL SENTRAL");
+  assert.equal(segSeqBody.segments[0].to_stop_name, "BUKIT BINTANG");
+  assert.equal(segSeqBody.segments[0].direction_headsign, "From Putra Heights to Gombak");
+  assert.equal(segSeqBody.segments[0].avg_train_load_90d, 255.0);
+  assert.equal(segSeqBody.segments[0].utilization_pct, 44.5);
+
+  // kind=segments with stop_id matches both incoming and outgoing segments.
+  const segStopRes = await worker.fetch("/rapid-rail-kl/busyness?kind=segments&stop_id=KG18A");
+  assert.equal(segStopRes.status, 200);
+  const segStopBody = await segStopRes.json();
+  assert.deepEqual(
+    segStopBody.segments.map((seg) => [seg.direction_id, seg.from_stop_id, seg.to_stop_id]),
+    [
+      [0, "KJ15", "KG18A"],
+      [1, "SP1", "KG18A"],
+      [0, "KG18A", "SP1"]
+    ]
+  );
+
+  // kind=all returns both stations and segments in one response.
+  const bothRes = await worker.fetch("/rapid-rail-kl/busyness?kind=all&route_id=KJ");
+  assert.equal(bothRes.status, 200);
+  const bothBody = await bothRes.json();
+  assert.equal(bothBody.stations.length, 1);
+  assert.equal(bothBody.segments.length, 3);
+
+  // Date parameter resolves to weekday scope (2026-12-07 is a Monday).
+  const monRes = await worker.fetch("/rapid-rail-kl/busyness?date=2026-12-07");
+  assert.equal(monRes.status, 200);
+  const monBody = await monRes.json();
+  assert.equal(monBody.day_scope, "mon");
+  assert.equal(monBody.stations.length, 1);
+  assert.equal(monBody.stations[0].stop_id, "KG18A");
+  assert.equal(monBody.stations[0].busy_score, 90);
+
+  // Filter by route_id, stop_id, and level.
+  const routeRes = await worker.fetch("/rapid-rail-kl/busyness?route_id=KGL");
+  assert.equal(routeRes.status, 200);
+  assert.deepEqual(
+    (await routeRes.json()).stations.map((s) => s.stop_id),
+    ["KG18A"]
+  );
+
+  const stopRes = await worker.fetch("/rapid-rail-kl/busyness?stop_id=SP1,KJ15&level=very_high");
+  assert.equal(stopRes.status, 200);
+  assert.deepEqual(
+    (await stopRes.json()).stations.map((s) => s.stop_id),
+    ["KJ15"]
+  );
+
+  // Generic /data/station_busyness and /data/segment_busyness work automatically via compiled schema.
+  const dataRes = await worker.fetch("/rapid-rail-kl/data/station_busyness?filter=all@day_scope&sort=-busy_score");
+  assert.equal(dataRes.status, 200);
+  const dataBody = await dataRes.json();
+  assert.equal(dataBody.data.length, 3);
+  assert.equal(dataBody.data[0].stop_id, "KJ15");
+
+  const segDataRes = await worker.fetch("/rapid-rail-kl/data/segment_busyness?filter=all@day_scope&sort=-busy_score");
+  assert.equal(segDataRes.status, 200);
+  const segDataBody = await segDataRes.json();
+  assert.equal(segDataBody.data.length, 3);
+  assert.equal(segDataBody.data[0].from_stop_id, "KJ15");
+
+  // Providers without station_busyness/segment_busyness return 404.
+  const ktmbRes = await worker.fetch("/ktmb/busyness");
+  assert.equal(ktmbRes.status, 404);
+  const ktmbSegRes = await worker.fetch("/ktmb/busyness?kind=segments");
+  assert.equal(ktmbSegRes.status, 404);
+
+  // Conflicting or invalid params return 400; non-GET returns 405.
+  const conflictRes = await worker.fetch("/rapid-rail-kl/busyness?day=mon&date=2026-12-07");
+  assert.equal(conflictRes.status, 400);
+  const dirOnStationsRes = await worker.fetch("/rapid-rail-kl/busyness?direction_id=0");
+  assert.equal(dirOnStationsRes.status, 400);
+  const seqOnStationsRes = await worker.fetch("/rapid-rail-kl/busyness?sort=sequence");
+  assert.equal(seqOnStationsRes.status, 400);
+  const postRes = await worker.fetch("/rapid-rail-kl/busyness", { method: "POST" });
+  assert.equal(postRes.status, 405);
+});

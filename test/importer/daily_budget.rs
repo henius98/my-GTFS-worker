@@ -443,6 +443,7 @@ fn ktmb_providers() -> ProvidersToml {
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
+      ridership_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
   }

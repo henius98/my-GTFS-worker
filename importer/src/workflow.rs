@@ -3,6 +3,7 @@ use crate::d1::{D1Client, D1Usage};
 use crate::error::ProcessorError;
 use crate::feed::{FeedFetcher, FeedStore, TempFeedStorage};
 use crate::processor;
+use crate::ridership;
 use crate::rotation::DatabaseRotator;
 use crate::scheduler;
 use std::path::PathBuf;
@@ -166,10 +167,10 @@ pub async fn run_import_with_shutdown(
     let feed_store = feed_store.clone();
     let prep_shutdown = shutdown.clone();
     preparation_tasks.spawn(async move {
-      if prep_shutdown.is_triggered() {
-        return (provider.name, Ok(None));
-      }
       let provider_name = provider.name.clone();
+      if prep_shutdown.is_triggered() {
+        return (provider_name, Ok((provider, None)));
+      }
       println!("[{provider_name}] Preparing provider");
       let result = processor::prepare_provider(&client, &rotator, &feed_store, provider).await;
       (provider_name, result)
@@ -178,10 +179,17 @@ pub async fn run_import_with_shutdown(
 
   let mut preparation_has_error = false;
   let mut prepared = Vec::new();
+  let mut ridership_providers = Vec::new();
   while let Some(result) = preparation_tasks.join_next().await {
     match result {
-      Ok((_, Ok(Some(provider)))) => prepared.push(provider),
-      Ok((_, Ok(None))) => {}
+      Ok((_, Ok((resolved_provider, maybe_prepared)))) => {
+        if resolved_provider.ridership_url.as_deref().is_some_and(|url| !url.trim().is_empty()) {
+          ridership_providers.push(resolved_provider);
+        }
+        if let Some(provider) = maybe_prepared {
+          prepared.push(provider);
+        }
+      }
       Ok((provider_name, Err(error))) => {
         println!("[{provider_name}] Error preparing provider: {error}");
         preparation_has_error = true;
@@ -192,6 +200,7 @@ pub async fn run_import_with_shutdown(
       }
     }
   }
+  ridership_providers.sort_by(|left, right| left.name.cmp(&right.name));
 
   let cache_extracted_csv = prepared.len() > 1;
   let wave_budget_client = d1_client.clone();
@@ -210,15 +219,45 @@ pub async fn run_import_with_shutdown(
   )
   .await?;
 
-  let has_error = preparation_has_error || schedule.has_error;
+  let mut ridership_has_error = false;
+  let mut ridership_rows_processed = 0_u64;
+  let mut ridership_write_budget_exhausted = false;
+  for provider in &ridership_providers {
+    if shutdown.is_triggered() || schedule.write_budget_exhausted || ridership_write_budget_exhausted {
+      break;
+    }
+    if schedule.remaining_providers.iter().any(|remaining| remaining.name() == provider.name) || schedule.failed_providers.iter().any(|failed| failed == &provider.name) || schedule.has_join_error {
+      println!("[{}] Deferring ridership sync: GTFS import did not complete swap.", provider.name);
+      continue;
+    }
+    let remaining_workflow_rows = runtime.max_rows_per_workflow.saturating_sub(schedule.total_rows_processed.saturating_add(ridership_rows_processed));
+    if remaining_workflow_rows == 0 {
+      println!("[{}] Deferring ridership sync: workflow logical-row budget exhausted.", provider.name);
+      break;
+    }
+    match ridership::sync_provider_ridership(&d1_client, &feed_store, provider, &runtime, remaining_workflow_rows, &shutdown).await {
+      Ok(outcome) => {
+        ridership_rows_processed = ridership_rows_processed.saturating_add(outcome.rows_written);
+        ridership_write_budget_exhausted |= outcome.write_budget_exhausted;
+      }
+      Err(error) => {
+        println!("[{}] Error syncing ridership data: {error}", provider.name);
+        ridership_has_error = true;
+      }
+    }
+  }
+
+  let total_rows_processed = schedule.total_rows_processed.saturating_add(ridership_rows_processed);
+  let write_budget_exhausted = schedule.write_budget_exhausted || ridership_write_budget_exhausted;
+  let has_error = preparation_has_error || schedule.has_error || ridership_has_error;
   let shutdown_requested = schedule.shutdown_requested || shutdown.is_triggered();
   let incomplete_provider_names = schedule.remaining_providers.iter().map(processor::PreparedProvider::name).collect::<Vec<_>>();
   println!(
     "Workflow logical-row budget: processed {} of {} rows; {}; write budget exhausted: {}; shutdown requested: {}",
-    schedule.total_rows_processed,
+    total_rows_processed,
     runtime.max_rows_per_workflow,
     format_incomplete_providers(&incomplete_provider_names),
-    schedule.write_budget_exhausted,
+    write_budget_exhausted,
     shutdown_requested,
   );
 
@@ -236,9 +275,9 @@ pub async fn run_import_with_shutdown(
 
   Ok(WorkflowSummary {
     deferred: false,
-    total_rows_processed: schedule.total_rows_processed,
+    total_rows_processed,
     remaining_providers: schedule.remaining_providers.len(),
-    write_budget_exhausted: schedule.write_budget_exhausted,
+    write_budget_exhausted,
     shutdown_requested,
     has_error,
     waves_executed: schedule.waves_executed,

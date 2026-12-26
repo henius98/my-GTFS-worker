@@ -272,6 +272,7 @@ export function parseProvidersToml(providersPath) {
       else if (key === "is_active") current.isActive = rawValue === "true";
       else if (key === "static_url" && strMatch) current.staticUrl = strMatch[1];
       else if (key === "static_provider" && strMatch) current.staticProvider = strMatch[1];
+      else if (key === "ridership_url" && strMatch) current.ridershipUrl = strMatch[1];
       else if (key === "database_id" && strMatch) current.databaseId = strMatch[1];
     }
   }
@@ -323,6 +324,9 @@ function writeFilteredProvidersToml(parsedProviders, selectedNames) {
     lines.push(`is_active = ${selectedSet.has(provider.name) ? "true" : "false"}`);
     lines.push(`static_url = ${JSON.stringify(provider.staticUrl)}`);
     lines.push(`static_provider = ${JSON.stringify(provider.staticProvider)}`);
+    if (provider.ridershipUrl) {
+      lines.push(`ridership_url = ${JSON.stringify(provider.ridershipUrl)}`);
+    }
     lines.push(`database_id = ${JSON.stringify(provider.databaseId)}`);
     lines.push("");
   }

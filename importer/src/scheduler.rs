@@ -17,6 +17,8 @@ pub(crate) struct WaveStepOutcome<P> {
 pub(crate) struct WaveScheduleSummary<P> {
   pub(crate) total_rows_processed: u64,
   pub(crate) remaining_providers: Vec<P>,
+  pub(crate) failed_providers: Vec<String>,
+  pub(crate) has_join_error: bool,
   pub(crate) write_budget_exhausted: bool,
   pub(crate) shutdown_requested: bool,
   pub(crate) has_error: bool,
@@ -44,6 +46,8 @@ where
   }
 
   let mut has_error = false;
+  let mut has_join_error = false;
+  let mut failed_providers = Vec::new();
   let mut pending = prepared;
   let mut remaining_budget = max_rows_per_workflow;
   let mut total_rows_processed = 0_u64;
@@ -92,10 +96,12 @@ where
         }
         Ok((provider_name, _, Err(error))) => {
           println!("[{provider_name}] Error processing provider: {error}");
+          failed_providers.push(provider_name);
           has_error = true;
         }
         Err(error) => {
           println!("Provider processing task failed to join: {error}");
+          has_join_error = true;
           has_error = true;
         }
       }
@@ -130,7 +136,9 @@ where
     }
   }
 
-  Ok(WaveScheduleSummary { total_rows_processed, remaining_providers: pending, write_budget_exhausted, shutdown_requested, has_error, waves_executed: wave })
+  failed_providers.sort();
+  failed_providers.dedup();
+  Ok(WaveScheduleSummary { total_rows_processed, remaining_providers: pending, failed_providers, has_join_error, write_budget_exhausted, shutdown_requested, has_error, waves_executed: wave })
 }
 
 pub(crate) fn fair_row_limits(total: u64, consumers: usize) -> Vec<u64> {

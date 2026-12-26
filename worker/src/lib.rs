@@ -4,6 +4,7 @@
 //! moved to an external GitHub Actions workflow to respect Cloudflare Worker CPU limits.
 
 mod auth;
+mod busyness;
 mod data;
 mod database;
 mod map;
@@ -11,6 +12,8 @@ mod schedule;
 mod sql;
 mod status;
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::error::Error as StdError;
 use std::str::FromStr;
 
@@ -96,6 +99,21 @@ pub(crate) fn parse_hh_mm(value: &str) -> Option<NaiveTime> {
   NaiveTime::from_hms_opt(hour, minute, 0)
 }
 
+pub(crate) fn parse_csv_ids(raw: &str, max_items: usize, invalid_msg: &'static str, name: &'static str) -> std::result::Result<Vec<String>, (u16, Cow<'static, str>)> {
+  let mut unique = BTreeSet::new();
+  for part in raw.split(',') {
+    let trimmed = part.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_IDENTIFIER_BYTES {
+      return Err((400, Cow::Borrowed(invalid_msg)));
+    }
+    unique.insert(trimmed.to_owned());
+    if unique.len() > max_items {
+      return Err((400, Cow::Owned(format!("Too many {name} values; maximum is {max_items}"))));
+    }
+  }
+  Ok(unique.into_iter().collect())
+}
+
 pub(crate) fn parse_date(value: &str) -> Option<NaiveDate> {
   let trimmed = value.trim();
   let bytes = trimmed.as_bytes();
@@ -174,6 +192,7 @@ pub async fn fetch_route(mut req: Request, env: Env, ctx: Context) -> Result<Res
   } else {
     let result = match (segments.next(), segments.next(), segments.next(), segments.next()) {
       (Some(provider), Some("status"), None, None) => status::handle(&req, &env, ctx, &url, provider).await,
+      (Some(provider), Some("busyness"), None, None) => busyness::handle(&req, &env, ctx, &url, provider).await,
       (Some(provider), Some("map"), None, None) => map::handle(&req, &env, ctx, &url, provider).await,
       (Some(provider), Some("sql"), None, None) => sql::handle(&mut req, &env, provider).await,
       (Some(provider), Some("schedule"), None, None) => schedule::handle(&mut req, &env, &url, provider).await,

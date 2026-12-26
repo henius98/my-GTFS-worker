@@ -33,6 +33,7 @@ const INIT_FILE_PROGRESS_SQL: &str = include_str!("sql/init_file_progress.sql");
 const SAVE_FILE_PROGRESS_SQL: &str = include_str!("sql/save_file_progress.sql");
 const DELETE_FILE_PROGRESS_SQL: &str = include_str!("sql/delete_file_progress.sql");
 const COMPLETE_FILE_PROGRESS_SQL: &str = include_str!("sql/complete_file_progress.sql");
+const UPSERT_FILE_PROGRESS_SQL: &str = include_str!("sql/upsert_file_progress.sql");
 
 #[derive(Error, Debug)]
 pub enum D1Error {
@@ -134,6 +135,13 @@ pub struct FileProgressUpdate<'a> {
   pub file: &'a str,
   pub checkpoint: Checkpoint,
   pub status: FileImportStatus,
+}
+
+pub struct StandaloneProgress<'a> {
+  pub file: &'a str,
+  pub crc: &'a str,
+  pub row_count: u64,
+  pub byte_size: u64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -602,12 +610,8 @@ impl D1Client {
     if swaps.is_empty() && etag.is_none() {
       return Ok(());
     }
-    let mut owned_sql = Vec::with_capacity(swaps.len() * 2);
-    for swap in swaps {
-      let staging_table = SchemaCatalog::staging_table_name(swap.table_name);
-      owned_sql.push(SchemaCatalog::drop_table_if_exists_sql(swap.table_name));
-      owned_sql.push(SchemaCatalog::rename_table_sql(&staging_table, swap.table_name));
-    }
+    let table_names: Vec<&str> = swaps.iter().map(|swap| swap.table_name).collect();
+    let owned_sql = table_swap_ddl(&table_names);
 
     let mut queries = Vec::with_capacity(swaps.len() * 3 + usize::from(etag.is_some()));
     for (index, swap) in swaps.iter().enumerate() {
@@ -621,6 +625,47 @@ impl D1Client {
     let swap_writes = swaps.len() as u64 * (METADATA_STATEMENT_WRITE_RESERVE + SWAP_RENAME_WRITE_RESERVE + METADATA_STATEMENT_WRITE_RESERVE);
     let etag_writes = u64::from(etag.is_some()) * METADATA_STATEMENT_WRITE_RESERVE;
     self.metadata_batch(db_id, &queries, swap_writes + etag_writes).await?;
+    Ok(())
+  }
+
+  pub(crate) async fn select_rows(&self, db_id: &str, sql: &str, params: Vec<serde_json::Value>) -> Result<Vec<serde_json::Value>, D1Error> {
+    let res = self.query_rows(db_id, D1Query { sql, params }).await?;
+    Ok(res.into_iter().next().map(|result| result.results).unwrap_or_default())
+  }
+
+  pub async fn prepare_standalone_tables(&self, db_id: &str, tables: &[(&str, &str)]) -> Result<(), D1Error> {
+    if tables.is_empty() {
+      return Ok(());
+    }
+    let mut owned_drops = Vec::with_capacity(tables.len());
+    for &(table_name, _) in tables {
+      owned_drops.push(SchemaCatalog::drop_table_if_exists_sql(&SchemaCatalog::staging_table_name(table_name)));
+    }
+    let mut queries = Vec::with_capacity(tables.len() * 2);
+    for (index, &(_, create_sql)) in tables.iter().enumerate() {
+      queries.push(D1Query { sql: &owned_drops[index], params: Vec::new() });
+      queries.push(D1Query { sql: create_sql, params: Vec::new() });
+    }
+    self.metadata_batch(db_id, &queries, queries.len() as u64 * METADATA_STATEMENT_WRITE_RESERVE).await?;
+    Ok(())
+  }
+
+  pub async fn commit_standalone_tables_swap(&self, db_id: &str, table_names: &[&str], progress: StandaloneProgress<'_>) -> Result<(), D1Error> {
+    if table_names.is_empty() {
+      return Ok(());
+    }
+    let owned_sql = table_swap_ddl(table_names);
+    let mut queries = Vec::with_capacity(table_names.len() * 2 + 1);
+    for index in 0..table_names.len() {
+      queries.push(D1Query { sql: &owned_sql[index * 2], params: Vec::new() });
+      queries.push(D1Query { sql: &owned_sql[index * 2 + 1], params: Vec::new() });
+    }
+    queries.push(D1Query {
+      sql: UPSERT_FILE_PROGRESS_SQL,
+      params: vec![progress.file.into(), progress.crc.into(), progress.row_count.into(), progress.byte_size.into(), FileImportStatus::Completed.as_i64().into()],
+    });
+    let swap_writes = table_names.len() as u64 * (METADATA_STATEMENT_WRITE_RESERVE + SWAP_RENAME_WRITE_RESERVE) + METADATA_STATEMENT_WRITE_RESERVE;
+    self.metadata_batch(db_id, &queries, swap_writes).await?;
     Ok(())
   }
 
@@ -656,6 +701,16 @@ impl D1Client {
     let _permit = self.acquire_permit().await?;
     self.transport.delete_database(db_id).await
   }
+}
+
+fn table_swap_ddl(table_names: &[&str]) -> Vec<String> {
+  let mut owned_sql = Vec::with_capacity(table_names.len() * 2);
+  for &table_name in table_names {
+    let staging_table = SchemaCatalog::staging_table_name(table_name);
+    owned_sql.push(SchemaCatalog::drop_table_if_exists_sql(table_name));
+    owned_sql.push(SchemaCatalog::rename_table_sql(&staging_table, table_name));
+  }
+  owned_sql
 }
 
 fn save_file_progress_query(file: &str, checkpoint: Checkpoint, status: FileImportStatus) -> D1Query<'static> {

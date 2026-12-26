@@ -33,7 +33,14 @@ fn test_runtime_config() -> RuntimeConfig {
 }
 
 fn test_provider(name: &str, database_id: &str) -> ProviderConfig {
-  ProviderConfig { name: name.to_owned(), is_active: true, static_url: "https://example.invalid/".to_owned(), static_provider: name.to_owned(), database_id: database_id.to_owned() }
+  ProviderConfig {
+    name: name.to_owned(),
+    is_active: true,
+    static_url: "https://example.invalid/".to_owned(),
+    static_provider: name.to_owned(),
+    ridership_url: None,
+    database_id: database_id.to_owned(),
+  }
 }
 
 fn ok_write_result(rows_written: u64) -> D1Result {
@@ -267,7 +274,7 @@ async fn prepare_provider_skips_on_304_when_complete_and_refetches_when_incomple
   let fetcher1 = InMemoryFeedFetcher::new();
   fetcher1.push_not_modified();
   let store1 = FeedStore::new(fetcher1.clone(), Arc::new(TempFeedStorage::new(1024)), 1024, 1024, 256);
-  assert!(prepare_provider(&client1, &rotator1, &store1, test_provider("ktmb", "db-ktmb")).await?.is_none());
+  assert!(prepare_provider(&client1, &rotator1, &store1, test_provider("ktmb", "db-ktmb")).await?.1.is_none());
   assert_eq!(fetcher1.recorded_requests(), vec![RecordedFeedRequest { url: "https://example.invalid/ktmb".to_owned(), if_none_match: Some("\"v1\"".to_owned()) }]);
   assert_eq!(transport1.recorded_queries().len(), 2);
 
@@ -282,7 +289,7 @@ async fn prepare_provider_skips_on_304_when_complete_and_refetches_when_incomple
   fetcher2.push_not_modified();
   fetcher2.push_stream("\"v1\"", Some(u64::try_from(archive.len())?), vec![archive]);
   let store2 = FeedStore::new(fetcher2.clone(), Arc::new(TempFeedStorage::new(1024 * 1024)), 1024 * 1024, 1024 * 1024, 256);
-  let prepared = prepare_provider(&client2, &rotator2, &store2, test_provider("ktmb", "db-ktmb")).await?.ok_or("expected resumed provider")?;
+  let prepared = prepare_provider(&client2, &rotator2, &store2, test_provider("ktmb", "db-ktmb")).await?.1.ok_or("expected resumed provider")?;
   assert_eq!(prepared.files.len(), 1);
   assert_eq!(transport2.recorded_queries().len(), 2);
   assert_eq!(
@@ -316,7 +323,7 @@ async fn prepare_provider_creates_staging_cleans_orphans_and_reuses_staged_files
   fetcher.push_stream("etag-new", Some(u64::try_from(archive.len())?), vec![archive.clone()]);
   let feed_store = FeedStore::new(fetcher, Arc::new(TempFeedStorage::new(1024 * 1024)), 1024 * 1024, 1024 * 1024, 256);
 
-  let prepared = prepare_provider(&client, &rotator, &feed_store, test_provider("ktmb", "db-ktmb")).await?.ok_or("expected PreparedProvider")?;
+  let prepared = prepare_provider(&client, &rotator, &feed_store, test_provider("ktmb", "db-ktmb")).await?.1.ok_or("expected PreparedProvider")?;
   assert_eq!(prepared.name(), "ktmb");
   assert_eq!(prepared.files.len(), 1);
   assert_eq!(prepared.files[0].csv_file, "stops.txt");
@@ -343,7 +350,7 @@ async fn prepare_provider_creates_staging_cleans_orphans_and_reuses_staged_files
   fetcher2.push_stream("etag-2", Some(u64::try_from(archive.len())?), vec![archive]);
   let feed_store2 = FeedStore::new(fetcher2, Arc::new(TempFeedStorage::new(1024 * 1024)), 1024 * 1024, 1024 * 1024, 256);
 
-  let skipped = prepare_provider(&client2, &rotator2, &feed_store2, test_provider("ktmb", "db-ktmb")).await?;
+  let (_, skipped) = prepare_provider(&client2, &rotator2, &feed_store2, test_provider("ktmb", "db-ktmb")).await?;
   assert!(skipped.is_none());
   assert!(transport2.recorded_queries().iter().any(|query| query.sql.starts_with("INSERT INTO \"0_dataset_versions\"") && query.params == vec![serde_json::json!("etag-2")]));
   Ok(())
@@ -553,7 +560,7 @@ async fn prepare_provider_normalizes_rapid_rail_kl_feed_before_crc_discovery() -
   let storage = Arc::new(TempFeedStorage::new(raw_zip_len.saturating_add(16)));
   let feed_store = FeedStore::new(fetcher.clone(), storage.clone(), 1024 * 1024, 1024 * 1024, 64);
 
-  let prepared = prepare_provider(&client, &rotator, &feed_store, test_provider("rapid-rail-kl", "db-rrkl")).await?.ok_or("expected prepared rapid-rail-kl provider")?;
+  let prepared = prepare_provider(&client, &rotator, &feed_store, test_provider("rapid-rail-kl", "db-rrkl")).await?.1.ok_or("expected prepared rapid-rail-kl provider")?;
   assert_eq!(fetcher.recorded_requests(), vec![RecordedFeedRequest { url: "https://example.invalid/rapid-rail-kl".to_owned(), if_none_match: None }]);
   assert_eq!(prepared.download.remote_etag, "\"etag-rrkl\"+norm-v1");
   let normalized_disk_size = std::fs::metadata(prepared.download.file.path())?.len();
@@ -590,7 +597,7 @@ async fn prepare_provider_normalizes_rapid_rail_kl_feed_before_crc_discovery() -
   fetcher2.push_not_modified();
   let feed_store2 = FeedStore::new(fetcher2.clone(), Arc::new(TempFeedStorage::new(1024 * 1024)), 1024 * 1024, 1024 * 1024, 64);
 
-  assert!(prepare_provider(&client2, &rotator2, &feed_store2, test_provider("rapid-rail-kl", "db-rrkl")).await?.is_none());
+  assert!(prepare_provider(&client2, &rotator2, &feed_store2, test_provider("rapid-rail-kl", "db-rrkl")).await?.1.is_none());
   assert_eq!(fetcher2.recorded_requests(), vec![RecordedFeedRequest { url: "https://example.invalid/rapid-rail-kl".to_owned(), if_none_match: Some("\"etag-rrkl\"".to_owned()) }]);
   Ok(())
 }

@@ -145,6 +145,7 @@ def build_openapi_spec() -> dict[str, Any]:
   providers, manual_providers, map_departure_times_providers = load_provider_lists()
   departure_times_providers_text = ", ".join(f"`{provider}`" for provider in map_departure_times_providers)
   provider_tables = load_provider_tables(providers)
+  busyness_providers = [provider for provider, tables in provider_tables.items() if "station_busyness" in tables or "segment_busyness" in tables]
   all_tables = sorted({table for tables in provider_tables.values() for table in tables})
   worker_vars = load_worker_vars()
 
@@ -205,6 +206,7 @@ def build_openapi_spec() -> dict[str, Any]:
       {"name": "SQL", "description": "Admin-protected read-only SQL queries."},
       {"name": "Schedule", "description": "Admin-protected manual timetable uploads."},
       {"name": "Map", "description": "GeoJSON transit network routes and stops."},
+      {"name": "Busyness", "description": "Pre-aggregated daily station ridership and busyness profiles."},
     ],
     "paths": {
       "/": {
@@ -568,6 +570,133 @@ def build_openapi_spec() -> dict[str, Any]:
           },
         },
       },
+      "/{provider}/busyness": {
+        "parameters": [{"$ref": "#/components/parameters/BusynessProvider"}],
+        "get": {
+          "tags": ["Busyness"],
+          "operationId": "getProviderBusyness",
+          "summary": "Get station and/or directional segment busyness profiles for a provider",
+          "description": (
+            "Returns rolling 30-day and 90-day station gate ridership (`kind=stations`), directional track-segment "
+            "onboard passenger load (`kind=segments`), or both (`kind=all`) derived from Rapid Explorer daily ridership data. "
+            "Canonicalizes cache keys (mapping `date` onto its weekday scope and sorting filter IDs) and edge-caches "
+            f"responses for `WORKER_API_CACHE_TTL_SECONDS` (currently `{api_cache_ttl}`s)."
+          ),
+          "parameters": [
+            {
+              "name": "kind",
+              "in": "query",
+              "required": False,
+              "description": "Payload kind: `stations` (default), `segments` (directional onboard load), or `all` (both).",
+              "schema": {
+                "type": "string",
+                "enum": ["stations", "segments", "all"],
+                "default": "stations",
+              },
+            },
+            {
+              "name": "day",
+              "in": "query",
+              "required": False,
+              "description": "Day scope (`all`, `weekday`, `weekend`, or `mon`..`sun`). Defaults to `all`. Mutually exclusive with `date`.",
+              "schema": {
+                "type": "string",
+                "enum": ["all", "weekday", "weekend", "mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+                "default": "all",
+              },
+            },
+            {
+              "name": "date",
+              "in": "query",
+              "required": False,
+              "description": "Calendar date (`YYYY-MM-DD` or `YYYYMMDD`) resolved to its weekday scope (`mon`..`sun`). Mutually exclusive with `day`.",
+              "schema": {"type": "string", "pattern": "^(\\d{4}-\\d{2}-\\d{2}|\\d{8})$"},
+              "example": "2026-12-07",
+            },
+            {
+              "name": "stop_id",
+              "in": "query",
+              "required": False,
+              "description": "Comma-separated GTFS `stop_id` values (max 50). Matches `stop_id` on stations and `from_stop_id` or `to_stop_id` on segments.",
+              "schema": {"type": "string"},
+              "example": "KG18A,KJ15",
+            },
+            {
+              "name": "route_id",
+              "in": "query",
+              "required": False,
+              "description": f"Comma-separated GTFS `route_id` values (max `WORKER_MAP_MAX_ROUTES`, currently `{map_max_routes}`).",
+              "schema": {"type": "string"},
+              "example": "KGL,KJ",
+            },
+            {
+              "name": "direction_id",
+              "in": "query",
+              "required": False,
+              "description": "Filter directional segments by GTFS `direction_id` (`0` or `1`). Only valid when `kind=segments` or `kind=all`.",
+              "schema": {"type": "integer", "enum": [0, 1]},
+            },
+            {
+              "name": "level",
+              "in": "query",
+              "required": False,
+              "description": "Filter by busyness tier.",
+              "schema": {"type": "string", "enum": ["low", "moderate", "high", "very_high"]},
+            },
+            {
+              "name": "sort",
+              "in": "query",
+              "required": False,
+              "description": "Segment sort order: `busy_score` (default) or `sequence` (track order). `sequence` is only valid when `kind=segments` or `kind=all`.",
+              "schema": {"type": "string", "enum": ["busy_score", "sequence"], "default": "busy_score"},
+            },
+          ],
+          "responses": {
+            "200": {
+              "description": (
+                "Busyness profiles for the requested `kind`. Stations are ordered by `busy_score DESC`, "
+                "`(avg_daily_total_90d + avg_daily_transfers_90d) DESC`, `stop_id ASC`. Segments are ordered by `busy_score DESC`, "
+                "`utilization_pct DESC`, `avg_daily_onboard_90d DESC`, `route_id ASC`, `direction_id ASC`, `stop_sequence ASC` "
+                "(`sort=busy_score`) or by `route_id ASC`, `direction_id ASC`, `stop_sequence ASC`, "
+                "`from_stop_id ASC`, `to_stop_id ASC` (`sort=sequence`)."
+              ),
+              "headers": {
+                "Access-Control-Allow-Origin": cors_header_ref,
+                "Cache-Control": cache_control_ref,
+              },
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/BusynessResponse"},
+                }
+              },
+            },
+            "400": {"$ref": "#/components/responses/BadRequestJson"},
+            "404": {
+              "description": "Provider does not expose busyness data or its D1 binding is unavailable.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Busyness data is not available for this provider"},
+                }
+              },
+            },
+            "405": {"$ref": "#/components/responses/MethodNotAllowedJson"},
+            "429": {"$ref": "#/components/responses/RateLimitExceeded"},
+            "500": {"$ref": "#/components/responses/InternalServerError"},
+            "503": {
+              "description": "Busyness query failed against D1.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Busyness data is unavailable"},
+                }
+              },
+            },
+          },
+        },
+      },
       "/{provider}/map": {
         "parameters": [{"$ref": "#/components/parameters/Provider"}],
         "get": {
@@ -683,6 +812,20 @@ def build_openapi_spec() -> dict[str, Any]:
             **({"enum": manual_providers} if manual_providers else {}),
           },
           "example": manual_providers[0] if manual_providers else "central-pahang-omnibus",
+        },
+        "BusynessProvider": {
+          "name": "provider",
+          "in": "path",
+          "required": True,
+          "description": (
+            "Active provider whose D1 schema exposes `station_busyness` (required for `kind=stations`/`all`) "
+            "and/or `segment_busyness` (required for `kind=segments`/`all`), matched case-insensitively."
+          ),
+          "schema": {
+            "type": "string",
+            **({"enum": busyness_providers} if busyness_providers else {}),
+          },
+          "example": busyness_providers[0] if busyness_providers else "rapid-rail-kl",
         },
         "Table": {
           "name": "table",
@@ -807,10 +950,10 @@ def build_openapi_spec() -> dict[str, Any]:
           ],
           "additionalProperties": False,
           "properties": {
-            "FileName": {"type": ["string", "null"], "description": "GTFS CSV file name in the upstream archive."},
-            "CRC": {"type": ["string", "null"], "description": "CRC32 checksum of the CSV file."},
-            "LastProcessedLine": {"type": ["integer", "null"], "format": "int64", "description": "Last committed CSV data line."},
-            "LastProcessedByte": {"type": ["integer", "null"], "format": "int64", "description": "Byte offset checkpoint for resumable imports."},
+            "FileName": {"type": ["string", "null"], "description": "GTFS CSV file name in the upstream archive, or standalone derived dataset file name (e.g. `station_busyness.parquet`)."},
+            "CRC": {"type": ["string", "null"], "description": "CRC32 checksum of the CSV file, or versioned ETag for standalone datasets."},
+            "LastProcessedLine": {"type": ["integer", "null"], "format": "int64", "description": "Last committed CSV data line, or total rows written for standalone datasets."},
+            "LastProcessedByte": {"type": ["integer", "null"], "format": "int64", "description": "Byte offset checkpoint for resumable imports, or source byte size for standalone datasets."},
             "Status": {
               "type": ["integer", "null"],
               "enum": [0, 1, 2, None],
@@ -1090,6 +1233,112 @@ def build_openapi_spec() -> dict[str, Any]:
             "features": {
               "type": "array",
               "items": {"$ref": "#/components/schemas/MapFeature"},
+            },
+          },
+        },
+        "BusynessStation": {
+          "type": "object",
+          "required": [
+            "stop_id",
+            "source_station_code",
+            "busy_level",
+            "busy_score",
+            "avg_daily_entries_30d",
+            "avg_daily_exits_30d",
+            "avg_daily_total_30d",
+            "avg_daily_transfers_30d",
+            "avg_daily_entries_90d",
+            "avg_daily_exits_90d",
+            "avg_daily_total_90d",
+            "avg_daily_transfers_90d",
+            "sample_days_30d",
+            "sample_days_90d",
+          ],
+          "additionalProperties": False,
+          "properties": {
+            "stop_id": {"type": "string", "description": "GTFS stop_id (e.g. `KG18A`, `KJ15`, `SP1`)."},
+            "stop_name": {"type": ["string", "null"]},
+            "route_id": {"type": ["string", "null"]},
+            "stop_lat": {"type": ["number", "null"]},
+            "stop_lon": {"type": ["number", "null"]},
+            "source_station_code": {"type": "string", "description": "Canonical Rapid Explorer station code (shared across integrated single-faregate interchanges)."},
+            "busy_level": {"type": "string", "enum": ["low", "moderate", "high", "very_high"]},
+            "busy_score": {"type": "integer", "minimum": 0, "maximum": 100},
+            "avg_daily_entries_30d": {"type": "number"},
+            "avg_daily_exits_30d": {"type": "number"},
+            "avg_daily_total_30d": {"type": "number"},
+            "avg_daily_transfers_30d": {"type": "number"},
+            "avg_daily_entries_90d": {"type": "number"},
+            "avg_daily_exits_90d": {"type": "number"},
+            "avg_daily_total_90d": {"type": "number"},
+            "avg_daily_transfers_90d": {"type": "number"},
+            "sample_days_30d": {"type": "integer", "minimum": 0},
+            "sample_days_90d": {"type": "integer", "minimum": 0},
+          },
+        },
+        "BusynessSegment": {
+          "type": "object",
+          "required": [
+            "route_id",
+            "direction_id",
+            "stop_sequence",
+            "from_stop_id",
+            "to_stop_id",
+            "direction_headsign",
+            "busy_level",
+            "busy_score",
+            "route_busy_score",
+            "avg_daily_onboard_30d",
+            "avg_daily_onboard_90d",
+            "avg_train_load_30d",
+            "avg_train_load_90d",
+            "utilization_pct",
+            "sample_days_30d",
+            "sample_days_90d",
+          ],
+          "additionalProperties": False,
+          "properties": {
+            "route_id": {"type": "string"},
+            "direction_id": {"type": "integer", "enum": [0, 1]},
+            "stop_sequence": {"type": "integer", "minimum": 0},
+            "from_stop_id": {"type": "string"},
+            "from_stop_name": {"type": ["string", "null"]},
+            "from_stop_lat": {"type": ["number", "null"]},
+            "from_stop_lon": {"type": ["number", "null"]},
+            "to_stop_id": {"type": "string"},
+            "to_stop_name": {"type": ["string", "null"]},
+            "to_stop_lat": {"type": ["number", "null"]},
+            "to_stop_lon": {"type": ["number", "null"]},
+            "direction_headsign": {"type": "string"},
+            "busy_level": {"type": "string", "enum": ["low", "moderate", "high", "very_high"]},
+            "busy_score": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Weekday-calibrated crowding score (0-100) derived from capacity utilization across all directed segments."},
+            "route_busy_score": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Weekday-calibrated crowding score (0-100) derived from per-train load within route_id."},
+            "avg_daily_onboard_30d": {"type": "number"},
+            "avg_daily_onboard_90d": {"type": "number"},
+            "avg_train_load_30d": {"type": "number"},
+            "avg_train_load_90d": {"type": "number"},
+            "utilization_pct": {"type": "number"},
+            "sample_days_30d": {"type": "integer", "minimum": 0},
+            "sample_days_90d": {"type": "integer", "minimum": 0},
+          },
+        },
+        "BusynessResponse": {
+          "type": "object",
+          "required": ["provider", "day_scope", "data_as_of"],
+          "additionalProperties": False,
+          "properties": {
+            "provider": {"type": "string"},
+            "day_scope": {"type": "string", "enum": ["all", "weekday", "weekend", "mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+            "data_as_of": {"type": ["string", "null"], "description": "Latest observation date (`YYYY-MM-DD`) in the source dataset, or `null` when empty."},
+            "stations": {
+              "type": "array",
+              "description": "Included when `kind=stations` (default) or `kind=all`.",
+              "items": {"$ref": "#/components/schemas/BusynessStation"},
+            },
+            "segments": {
+              "type": "array",
+              "description": "Included when `kind=segments` or `kind=all`.",
+              "items": {"$ref": "#/components/schemas/BusynessSegment"},
             },
           },
         },

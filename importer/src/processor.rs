@@ -247,11 +247,16 @@ async fn download_provider_feed(d1_client: &D1Client, feed_store: &FeedStore, pr
   Ok(Some((download, cached_progress)))
 }
 
-pub(crate) async fn prepare_provider(d1_client: &D1Client, rotator: &DatabaseRotator, feed_store: &FeedStore, mut provider: ProviderConfig) -> Result<Option<PreparedProvider>, ProcessorError> {
+pub(crate) async fn prepare_provider(
+  d1_client: &D1Client,
+  rotator: &DatabaseRotator,
+  feed_store: &FeedStore,
+  mut provider: ProviderConfig,
+) -> Result<(ProviderConfig, Option<PreparedProvider>), ProcessorError> {
   rotator.rotate_if_needed(&mut provider).await?;
 
   let Some((mut download, cached_progress)) = download_provider_feed(d1_client, feed_store, &provider).await? else {
-    return Ok(None);
+    return Ok((provider, None));
   };
 
   download.file = feed_store.normalize_if_needed(download.file, provider.name.clone()).await?;
@@ -315,10 +320,11 @@ pub(crate) async fn prepare_provider(d1_client: &D1Client, rotator: &DatabaseRot
       d1_client.set_dataset_version(&provider.database_id, &download.remote_etag).await?;
     }
     println!("[{}] No files require import.", provider.name);
-    return Ok(None);
+    return Ok((provider, None));
   }
 
-  Ok(Some(PreparedProvider { provider, download, files, staged_files }))
+  let resolved_provider = provider.clone();
+  Ok((resolved_provider, Some(PreparedProvider { provider, download, files, staged_files })))
 }
 
 pub(crate) async fn process_prepared_provider(

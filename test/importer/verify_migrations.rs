@@ -361,4 +361,52 @@ mod tests {
     }
     Ok(())
   }
+
+  #[test]
+  fn rail_topology_sql_avoids_self_loops_when_trip_id_spans_multiple_services() -> CheckResult {
+    let db = Connection::open_in_memory()?;
+    for statement in SchemaCatalog::base_schema_statements("rapid-rail-kl").ok_or("missing rapid-rail-kl base schema")? {
+      db.execute(statement, [])?;
+    }
+    db.execute_batch(
+      "INSERT INTO trips (route_id, service_id, trip_id, trip_headsign, direction_id, shape_id) VALUES
+        ('KJ', 'MonFri', 'T1', 'Gombak', 0, 's0'),
+        ('KJ', 'Sat', 'T1', 'Gombak', 0, 's0');
+       INSERT INTO stop_times (route_id, direction_id, trip_id, arrival_time, departure_time, stop_id, stop_sequence) VALUES
+        ('KJ', 0, 'T1', '06:00:00', '06:00:18', 'KJ15', 1),
+        ('KJ', 0, 'T1', '06:02:00', '06:02:18', 'KJ14', 2);",
+    )?;
+    let sql = fs::read_to_string(root().join("importer/src/sql/get_rail_topology.sql"))?;
+    let mut stmt = db.prepare(&sql)?;
+    let edges: Vec<(String, String)> = stmt.query_map([], |row| Ok((row.get::<_, String>(3)?, row.get::<_, String>(4)?)))?.collect::<Result<_, _>>()?;
+    assert_eq!(edges, vec![("KJ15".to_owned(), "KJ14".to_owned())]);
+    Ok(())
+  }
+
+  #[test]
+  fn rail_frequencies_sql_filters_active_calendar_and_falls_back_when_all_expired() -> CheckResult {
+    let db = Connection::open_in_memory()?;
+    for statement in SchemaCatalog::base_schema_statements("rapid-rail-kl").ok_or("missing rapid-rail-kl base schema")? {
+      db.execute(statement, [])?;
+    }
+    db.execute_batch(
+      "INSERT INTO calendar (service_id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date) VALUES
+        ('OldMonFri', 1, 1, 1, 1, 1, 0, 0, 20250101, 20251231),
+        ('CurMonFri', 1, 1, 1, 1, 1, 0, 0, 20260101, 20271231);
+       INSERT INTO trips (route_id, service_id, trip_id, trip_headsign, direction_id, shape_id) VALUES
+        ('KJ', 'OldMonFri', 'KJ_OLD_0', 'Gombak', 0, 's0'),
+        ('KJ', 'CurMonFri', 'KJ_CUR_0', 'Gombak', 0, 's0');
+       INSERT INTO frequencies (trip_id, start_time, end_time, headway_secs) VALUES
+        ('KJ_OLD_0', '06:00:00', '22:00:00', 600),
+        ('KJ_CUR_0', '06:00:00', '22:00:00', 300);",
+    )?;
+    let sql = fs::read_to_string(root().join("importer/src/sql/get_rail_frequencies.sql"))?;
+    let mut stmt = db.prepare(&sql)?;
+    let active_headways: Vec<i64> = stmt.query_map(params![20261226_i32], |row| row.get::<_, i64>(11))?.collect::<Result<_, _>>()?;
+    assert_eq!(active_headways, vec![300]);
+
+    let fallback_headways: Vec<i64> = stmt.query_map(params![20290101_i32], |row| row.get::<_, i64>(11))?.collect::<Result<_, _>>()?;
+    assert_eq!(fallback_headways, vec![300, 600]);
+    Ok(())
+  }
 }

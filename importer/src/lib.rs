@@ -7,6 +7,7 @@ pub mod feed;
 pub(crate) mod format;
 pub(crate) mod normalize;
 pub(crate) mod processor;
+pub mod ridership;
 pub(crate) mod rotation;
 pub(crate) mod scheduler;
 pub mod schema;

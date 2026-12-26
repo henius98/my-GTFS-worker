@@ -47,6 +47,7 @@ async fn run_import_defers_cleanly_when_daily_budget_is_unavailable() -> Result<
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
+      ridership_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
   };
@@ -75,12 +76,20 @@ async fn run_import_executes_active_provider_skips_inactive_and_releases_daily_b
   let providers = ProvidersToml {
     budget_provider: "ktmb".to_owned(),
     providers: vec![
-      ProviderConfig { name: "ktmb".to_owned(), is_active: true, static_url: "https://example.invalid/".to_owned(), static_provider: "ktmb".to_owned(), database_id: "db-ktmb".to_owned() },
+      ProviderConfig {
+        name: "ktmb".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "ktmb".to_owned(),
+        ridership_url: None,
+        database_id: "db-ktmb".to_owned(),
+      },
       ProviderConfig {
         name: "mybas-johor".to_owned(),
         is_active: false,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "mybas-johor".to_owned(),
+        ridership_url: None,
         database_id: "db-johor".to_owned(),
       },
     ],
@@ -118,12 +127,20 @@ async fn run_import_releases_unused_daily_lease_when_provider_preparation_fails_
   let providers = ProvidersToml {
     budget_provider: "ktmb".to_owned(),
     providers: vec![
-      ProviderConfig { name: "ktmb".to_owned(), is_active: true, static_url: "https://example.invalid/".to_owned(), static_provider: "ktmb".to_owned(), database_id: "db-ktmb".to_owned() },
+      ProviderConfig {
+        name: "ktmb".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "ktmb".to_owned(),
+        ridership_url: None,
+        database_id: "db-ktmb".to_owned(),
+      },
       ProviderConfig {
         name: "rapid-rail-kl".to_owned(),
         is_active: true,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
+        ridership_url: None,
         database_id: "db-rail".to_owned(),
       },
     ],
@@ -165,6 +182,7 @@ async fn run_import_releases_only_unspent_budget_after_ambiguous_write_batch_err
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
+      ridership_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
   };
@@ -192,6 +210,7 @@ async fn run_import_with_shutdown_exits_cleanly_before_leasing_or_after_trigger(
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
+      ridership_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
   };
@@ -222,12 +241,20 @@ async fn run_import_redistributes_multi_provider_waves_with_cached_extracted_csv
   let providers = ProvidersToml {
     budget_provider: "ktmb".to_owned(),
     providers: vec![
-      ProviderConfig { name: "ktmb".to_owned(), is_active: true, static_url: "https://example.invalid/".to_owned(), static_provider: "ktmb".to_owned(), database_id: "db-ktmb".to_owned() },
+      ProviderConfig {
+        name: "ktmb".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "ktmb".to_owned(),
+        ridership_url: None,
+        database_id: "db-ktmb".to_owned(),
+      },
       ProviderConfig {
         name: "rapid-rail-kl".to_owned(),
         is_active: true,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
+        ridership_url: None,
         database_id: "db-rail".to_owned(),
       },
     ],
@@ -261,6 +288,7 @@ async fn run_import_soft_duration_limit_drains_and_releases_daily_budget() -> Re
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
+      ridership_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
   };
@@ -360,12 +388,20 @@ async fn run_import_splits_tight_daily_write_budget_fairly_across_multiple_provi
   let providers = ProvidersToml {
     budget_provider: "ktmb".to_owned(),
     providers: vec![
-      ProviderConfig { name: "ktmb".to_owned(), is_active: true, static_url: "https://example.invalid/".to_owned(), static_provider: "ktmb".to_owned(), database_id: "db-ktmb".to_owned() },
+      ProviderConfig {
+        name: "ktmb".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "ktmb".to_owned(),
+        ridership_url: None,
+        database_id: "db-ktmb".to_owned(),
+      },
       ProviderConfig {
         name: "rapid-rail-kl".to_owned(),
         is_active: true,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
+        ridership_url: None,
         database_id: "db-rail".to_owned(),
       },
     ],
@@ -395,4 +431,207 @@ fn format_incomplete_providers_lists_provider_names_when_present() {
   assert_eq!(format_incomplete_providers(&[]), "0 provider(s) remain incomplete");
   assert_eq!(format_incomplete_providers(&["ktmb"]), "1 provider(s) remain incomplete (ktmb)");
   assert_eq!(format_incomplete_providers(&["ktmb", "rapid-rail-kl"]), "2 provider(s) remain incomplete (ktmb, rapid-rail-kl)");
+}
+
+#[tokio::test]
+async fn run_import_defers_ridership_when_gtfs_incomplete_and_reports_ridership_errors() -> Result<(), Box<dyn std::error::Error>> {
+  // Case 1: GTFS hits max_rows_per_workflow before swapping; ridership must not run against stale topology or exceed row cap.
+  let rail_archive = zip_bytes(&[("stops.txt", b"stop_id,stop_name\nR1,One\nR2,Two\nR3,Three\nR4,Four\n")])?;
+  let transport = InMemoryTransport::new();
+  transport.set_database_info(D1DatabaseInfo { name: "gtfs-rail".to_owned(), file_size: 10 }, 1);
+  transport.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 5_000 })])]); // acquire_daily_budget
+  transport.push_query_response(vec![ok_rows(Vec::new())]); // get_dataset_version
+  transport.push_query_response(vec![ok_rows(Vec::new())]); // get_files_progress
+  let client = D1Client::with_in_memory(transport.clone(), 5_000, 1_000);
+
+  let fetcher = InMemoryFeedFetcher::new();
+  fetcher.push_stream("etag-rail", Some(u64::try_from(rail_archive.len())?), vec![rail_archive]);
+  let providers = ProvidersToml {
+    budget_provider: "rapid-rail-kl".to_owned(),
+    providers: vec![ProviderConfig {
+      name: "rapid-rail-kl".to_owned(),
+      is_active: true,
+      static_url: "https://example.invalid/".to_owned(),
+      static_provider: "rapid-rail-kl".to_owned(),
+      ridership_url: Some("https://example.invalid/ridership.parquet".to_owned()),
+      database_id: "db-rail".to_owned(),
+    }],
+  };
+
+  let summary = run_import(providers.clone(), test_runtime(2), client, fetcher.clone(), "unused.toml").await?;
+  assert!(!summary.has_error);
+  assert_eq!(summary.total_rows_processed, 2);
+  assert_eq!(summary.remaining_providers, 1);
+  assert!(!fetcher.recorded_requests().iter().any(|req| req.url == "https://example.invalid/ridership.parquet"));
+
+  // Case 2: GTFS is complete (304) and ridership fetch fails; workflow sets has_error and still releases unused daily budget.
+  let transport2 = InMemoryTransport::new();
+  transport2.set_database_info(D1DatabaseInfo { name: "gtfs-rail".to_owned(), file_size: 10 }, 1);
+  transport2.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 5_000 })])]); // acquire_daily_budget
+  transport2.push_query_response(vec![ok_rows(vec![serde_json::json!({ "ETag": "\"v1\"+norm-v1" })])]); // get_dataset_version
+  transport2.push_query_response(vec![ok_rows(vec![serde_json::json!({
+    "FileName": "stops.txt",
+    "CRC": "12345678",
+    "LastProcessedLine": 4,
+    "LastProcessedByte": 64,
+    "Status": 0
+  })])]); // get_files_progress (GTFS check on 304)
+  transport2.push_query_response(vec![ok_rows(vec![serde_json::json!({ "ETag": "\"v1\"+norm-v1" })])]); // get_dataset_version (ridership)
+  transport2.push_query_response(vec![ok_rows(Vec::new())]); // get_files_progress (ridership)
+  let client2 = D1Client::with_in_memory(transport2.clone(), 5_000, 1_000);
+
+  let fetcher2 = InMemoryFeedFetcher::new();
+  fetcher2.push_not_modified(); // GTFS 304
+  fetcher2.push_response(Err(ProcessorError::Invariant("injected ridership fetch error".to_owned())));
+  let summary2 = run_import(providers, test_runtime(100), client2, fetcher2.clone(), "unused.toml").await?;
+  assert!(summary2.has_error);
+  assert_eq!(summary2.total_rows_processed, 0);
+  assert!(fetcher2.recorded_requests().iter().any(|req| req.url == "https://example.invalid/ridership.parquet"));
+  assert!(transport2.recorded_queries().iter().any(|query| query.sql.contains("SET Reserved = Reserved - ?")));
+  Ok(())
+}
+
+fn minimal_ridership_parquet() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+  let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).ok_or("invalid date")?;
+  let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).ok_or("invalid epoch")?;
+  let d1 = i32::try_from((date - epoch).num_days())?;
+  crate::ridership::tests::write_parquet_fixture(&[vec![
+    ("A0: All Stations", "KG18: Bukit Bintang", d1, 8_000_i64),
+    ("KG18: Bukit Bintang", "A0: All Stations", d1, 7_000),
+    ("KG16: Pasar Seni", "KG18: Bukit Bintang", d1, 1_200),
+  ]])
+}
+
+#[tokio::test]
+async fn run_import_syncs_ridership_on_post_rotation_db_and_skips_on_budget_or_wave_failure() -> Result<(), Box<dyn std::error::Error>> {
+  let parquet_bytes = minimal_ridership_parquet()?;
+  let topology_row = serde_json::json!({
+    "route_id": "KGL",
+    "direction_id": 0,
+    "stop_sequence": 1,
+    "from_stop_id": "KG16",
+    "to_stop_id": "KG18A",
+    "direction_headsign": "From Kwasa Damansara to Kajang",
+    "sample_departure_time": "06:00:00",
+    "sample_arrival_time": "06:03:00",
+  });
+
+  // Case 1: Post-rotation DB handoff + successful ridership sync through run_import.
+  let providers_file = std::env::temp_dir().join(format!("test-workflow-rotation-{}.toml", std::process::id()));
+  std::fs::write(
+    &providers_file,
+    r#"budget_provider = "ktmb"
+
+[[providers]]
+name = "ktmb"
+is_active = false
+static_url = "https://example.invalid/"
+static_provider = "ktmb"
+database_id = "db-ktmb"
+
+[[providers]]
+name = "rapid-rail-kl"
+is_active = true
+static_url = "https://example.invalid/"
+static_provider = "rapid-rail-kl"
+ridership_url = "https://example.invalid/ridership.parquet"
+database_id = "db-rail-old"
+"#,
+  )?;
+
+  let rail_archive = zip_bytes(&[("stops.txt", b"stop_id,stop_name\nKG16,Pasar Seni\nKG18A,Bukit Bintang\n")])?;
+  let transport = InMemoryTransport::new();
+  // File size >= threshold triggers rotation of rapid-rail-kl from db-rail-old -> in-memory-uuid-1.
+  transport.set_database_info(D1DatabaseInfo { name: "gtfs-rapid-rail-kl".to_owned(), file_size: 2 * 1024 * 1024 }, 2);
+  let base_stmt_count = crate::schema::SchemaCatalog::base_schema_statements("rapid-rail-kl").ok_or("missing base schema")?.len();
+  transport.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 5_000 })])]); // acquire_daily_budget
+  transport.push_query_response(vec![ok_rows(Vec::new()); base_stmt_count]); // execute_schema on rotated DB
+  transport.push_query_response(vec![ok_rows(Vec::new())]); // get_dataset_version
+  transport.push_query_response(vec![ok_rows(Vec::new())]); // get_files_progress (GTFS)
+  transport.push_query_response(vec![ok_rows(Vec::new()); 3]); // prepare_staging (drop, create, init progress)
+  transport.push_query_response(vec![ok_rows(Vec::new())]); // insert stops__staging
+  transport.push_query_response(vec![ok_rows(Vec::new())]); // save_file_progress (Staged)
+  transport.push_query_response(vec![ok_rows(Vec::new()); 4]); // commit_provider_swap (drop, rename, complete, etag)
+  transport.push_query_response(vec![ok_rows(vec![serde_json::json!({ "ETag": "\"etag-gtfs\"+norm-v1" })])]); // get_dataset_version (ridership)
+  transport.push_query_response(vec![ok_rows(Vec::new())]); // get_files_progress (ridership)
+  transport.push_query_response(vec![ok_rows(vec![topology_row])]); // fetch_rail_topology
+  let client = D1Client::with_in_memory(transport.clone(), 5_000, 1_000);
+
+  let fetcher = InMemoryFeedFetcher::new();
+  fetcher.push_stream("\"etag-gtfs\"", Some(u64::try_from(rail_archive.len())?), vec![rail_archive.clone()]);
+  fetcher.push_stream("\"etag-p1\"", Some(u64::try_from(parquet_bytes.len())?), vec![parquet_bytes]);
+  let providers = ProvidersToml {
+    budget_provider: "ktmb".to_owned(),
+    providers: vec![
+      ProviderConfig {
+        name: "ktmb".to_owned(),
+        is_active: false,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "ktmb".to_owned(),
+        ridership_url: None,
+        database_id: "db-ktmb".to_owned(),
+      },
+      ProviderConfig {
+        name: "rapid-rail-kl".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "rapid-rail-kl".to_owned(),
+        ridership_url: Some("https://example.invalid/ridership.parquet".to_owned()),
+        database_id: "db-rail-old".to_owned(),
+      },
+    ],
+  };
+
+  let summary = run_import(providers.clone(), test_runtime(100), client, fetcher, &providers_file).await?;
+  let _ = std::fs::remove_file(&providers_file);
+  assert!(!summary.has_error);
+  // 2 GTFS stop rows + 10 station_busyness rows (1 stop * 10 scopes) + 10 segment_busyness rows (1 segment * 10 scopes) = 22.
+  assert_eq!(summary.total_rows_processed, 22);
+  let queries = transport.recorded_queries();
+  let ridership_queries: Vec<_> = queries.iter().filter(|q| q.sql.contains("station_busyness") || q.sql.contains("segment_busyness")).collect();
+  assert!(!ridership_queries.is_empty());
+  assert!(ridership_queries.iter().all(|q| q.db_id == "in-memory-uuid-1"), "all ridership queries must target post-rotation database_id");
+  assert!(queries.iter().any(|q| q.sql == "ALTER TABLE \"segment_busyness__staging\" RENAME TO \"segment_busyness\""));
+  assert!(queries.iter().any(|q| q.sql.contains("SET Reserved = Reserved - ?")));
+
+  // Case 2: Write budget exhausted during GTFS wave -> ridership must be skipped without fetching Parquet.
+  let rail_only = ProvidersToml {
+    budget_provider: "rapid-rail-kl".to_owned(),
+    providers: vec![ProviderConfig {
+      name: "rapid-rail-kl".to_owned(),
+      is_active: true,
+      static_url: "https://example.invalid/".to_owned(),
+      static_provider: "rapid-rail-kl".to_owned(),
+      ridership_url: Some("https://example.invalid/ridership.parquet".to_owned()),
+      database_id: "db-rail".to_owned(),
+    }],
+  };
+  let transport2 = InMemoryTransport::new();
+  transport2.set_database_info(D1DatabaseInfo { name: "gtfs-rail".to_owned(), file_size: 10 }, 1);
+  // Granted 2_003 = 2 ledger + 2_000 metadata + 1 data write -> 2-row stops.txt exhausts write budget.
+  transport2.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 2_003 })])]);
+  let client2 = D1Client::with_in_memory(transport2, 5_000, 1_000);
+  let fetcher2 = InMemoryFeedFetcher::new();
+  fetcher2.push_stream("\"etag-gtfs\"", Some(u64::try_from(rail_archive.len())?), vec![rail_archive.clone()]);
+  let summary2 = run_import(rail_only.clone(), test_runtime(100), client2, fetcher2.clone(), "unused.toml").await?;
+  assert!(summary2.write_budget_exhausted);
+  assert!(!summary2.has_error);
+  assert!(!fetcher2.recorded_requests().iter().any(|req| req.url == "https://example.invalid/ridership.parquet"));
+
+  // Case 3: GTFS wave fails before swapping -> ridership must be skipped for the failed provider and budget released.
+  let transport3 = InMemoryTransport::new();
+  transport3.set_database_info(D1DatabaseInfo { name: "gtfs-rail".to_owned(), file_size: 10 }, 1);
+  transport3.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 5_000 })])]); // acquire_daily_budget
+  transport3.push_query_response(vec![ok_rows(Vec::new())]); // get_dataset_version
+  transport3.push_query_response(vec![ok_rows(Vec::new())]); // get_files_progress
+  transport3.push_query_response(vec![ok_rows(Vec::new()); 3]); // prepare_staging
+  transport3.push_retryable_error("HTTP 503", Some(Duration::ZERO)); // GTFS insert fails -> provider wave fails before swap
+  let client3 = D1Client::with_in_memory(transport3.clone(), 5_000, 1_000);
+  let fetcher3 = InMemoryFeedFetcher::new();
+  fetcher3.push_stream("\"etag-gtfs\"", Some(u64::try_from(rail_archive.len())?), vec![rail_archive]);
+  let summary3 = run_import(rail_only, test_runtime(100), client3, fetcher3.clone(), "unused.toml").await?;
+  assert!(summary3.has_error);
+  assert!(!fetcher3.recorded_requests().iter().any(|req| req.url == "https://example.invalid/ridership.parquet"));
+  assert!(transport3.recorded_queries().iter().any(|q| q.sql.contains("SET Reserved = Reserved - ?")));
+  Ok(())
 }

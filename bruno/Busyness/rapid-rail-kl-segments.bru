@@ -1,0 +1,29 @@
+meta {
+  name: rapid-rail-kl directional onboard load
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/rapid-rail-kl/busyness?kind=segments&route_id=KJ&direction_id=0&sort=sequence
+  body: none
+  auth: none
+}
+
+params:query {
+  kind: segments
+  route_id: KJ
+  direction_id: 0
+  sort: sequence
+  ~day: weekday
+  ~stop_id: KJ15
+  ~level: very_high
+}
+
+headers {
+  Accept: application/json
+}
+
+docs {
+  Returns directional track-segment onboard passenger load along a Rapid Rail line in track sequence order.
+}

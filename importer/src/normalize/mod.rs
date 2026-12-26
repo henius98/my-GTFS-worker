@@ -152,6 +152,15 @@ pub(crate) fn needs_provider_normalization(provider_name: &str) -> bool {
   normalization_version(provider_name).is_some()
 }
 
+pub(crate) fn strip_etag_version<'a>(stored: &'a str, expected_version: &str) -> Option<&'a str> {
+  let (raw_etag, stored_version) = stored.rsplit_once(VERSION_SEPARATOR)?;
+  (stored_version == expected_version && !raw_etag.is_empty()).then_some(raw_etag)
+}
+
+pub(crate) fn tag_etag_version(raw_etag: &str, version: &str) -> String {
+  format!("{raw_etag}{VERSION_SEPARATOR}{version}")
+}
+
 /// Returns the HTTP `If-None-Match` ETag to send for a provider.
 ///
 /// For normalized providers, only a stored version tagged with the current
@@ -164,8 +173,7 @@ pub(crate) fn conditional_etag<'a>(provider_name: &str, stored_etag: &'a str) ->
   let Some(version) = normalization_version(provider_name) else {
     return Some(stored_etag);
   };
-  let (raw_etag, stored_version) = stored_etag.rsplit_once(VERSION_SEPARATOR)?;
-  (stored_version == version && !raw_etag.is_empty()).then_some(raw_etag)
+  strip_etag_version(stored_etag, version)
 }
 
 /// Tags a non-empty remote ETag with the provider's normalization version so
@@ -175,7 +183,7 @@ pub(crate) fn versioned_dataset_etag(provider_name: &str, remote_etag: &str) -> 
     return String::new();
   }
   match normalization_version(provider_name) {
-    Some(version) => format!("{remote_etag}{VERSION_SEPARATOR}{version}"),
+    Some(version) => tag_etag_version(remote_etag, version),
     None => remote_etag.to_owned(),
   }
 }

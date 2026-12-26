@@ -29,6 +29,8 @@ pub struct ProviderConfig {
   pub is_active: bool,
   pub static_url: String,
   pub static_provider: String,
+  #[serde(default)]
+  pub ridership_url: Option<String>,
   pub database_id: String,
 }
 

@@ -4,6 +4,7 @@ use std::sync::{Mutex, PoisonError};
 
 #[derive(Clone, Debug)]
 pub(crate) struct RecordedQuery {
+  pub(crate) db_id: String,
   pub(crate) sql: String,
   pub(crate) params: Vec<serde_json::Value>,
 }
@@ -54,11 +55,11 @@ impl InMemoryTransport {
     self.deleted_databases.lock().unwrap_or_else(PoisonError::into_inner).clone()
   }
 
-  fn record(&self, queries: &[D1Query<'_>]) -> InMemoryQueryOutcome {
+  fn record(&self, db_id: &str, queries: &[D1Query<'_>]) -> InMemoryQueryOutcome {
     {
       let mut recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
       for query in queries {
-        recorded.push(RecordedQuery { sql: query.sql.to_owned(), params: query.params.clone() });
+        recorded.push(RecordedQuery { db_id: db_id.to_owned(), sql: query.sql.to_owned(), params: query.params.clone() });
       }
     }
     let mut responses = self.responses.lock().unwrap_or_else(PoisonError::into_inner);
@@ -71,12 +72,12 @@ impl InMemoryTransport {
 }
 
 impl D1Transport for InMemoryTransport {
-  fn query<'a>(&'a self, _db_id: &'a str, query: &'a D1Query<'a>) -> BoxFuture<'a, Result<Vec<D1Result>, D1AttemptError>> {
-    Box::pin(async move { self.record(std::slice::from_ref(query)) })
+  fn query<'a>(&'a self, db_id: &'a str, query: &'a D1Query<'a>) -> BoxFuture<'a, Result<Vec<D1Result>, D1AttemptError>> {
+    Box::pin(async move { self.record(db_id, std::slice::from_ref(query)) })
   }
 
-  fn query_batch<'a>(&'a self, _db_id: &'a str, queries: &'a [D1Query<'a>]) -> BoxFuture<'a, Result<Vec<D1Result>, D1AttemptError>> {
-    Box::pin(async move { self.record(queries) })
+  fn query_batch<'a>(&'a self, db_id: &'a str, queries: &'a [D1Query<'a>]) -> BoxFuture<'a, Result<Vec<D1Result>, D1AttemptError>> {
+    Box::pin(async move { self.record(db_id, queries) })
   }
 
   fn get_database_info<'a>(&'a self, db_id: &'a str) -> BoxFuture<'a, Result<D1DatabaseInfo, D1Error>> {

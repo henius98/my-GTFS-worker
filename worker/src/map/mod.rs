@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Weekday};
 use chrono_tz::Tz;
@@ -221,18 +221,7 @@ fn parse_params(url: &Url, default_date: ServiceDate, max_routes: usize) -> std:
         if route_ids.is_some() {
           return Err((400, Cow::Borrowed(INVALID_ROUTE_ID)));
         }
-        let mut unique_ids = BTreeSet::new();
-        for part in value.split(',') {
-          let trimmed = part.trim();
-          if trimmed.is_empty() || trimmed.len() > crate::MAX_IDENTIFIER_BYTES {
-            return Err((400, Cow::Borrowed(INVALID_ROUTE_ID)));
-          }
-          unique_ids.insert(trimmed.to_owned());
-          if unique_ids.len() > max_routes {
-            return Err((400, Cow::Owned(format!("Too many route_id values; maximum is {max_routes}"))));
-          }
-        }
-        route_ids = Some(unique_ids.into_iter().collect());
+        route_ids = Some(crate::parse_csv_ids(&value, max_routes, INVALID_ROUTE_ID, "route_id")?);
       }
       "date" => {
         if date.is_some() {
