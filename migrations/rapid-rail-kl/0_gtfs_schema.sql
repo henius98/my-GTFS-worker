@@ -153,3 +153,9 @@ CREATE TABLE IF NOT EXISTS segment_busyness (
   data_as_of TEXT NOT NULL,
   PRIMARY KEY (day_scope, route_id, direction_id, from_stop_id, to_stop_id)
 ) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS route_time_adjustments (
+  route_id TEXT PRIMARY KEY,
+  adjustment_secs INTEGER NOT NULL DEFAULT 0,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) WITHOUT ROWID;

@@ -1,5 +1,5 @@
 use crate::config::{ConfigError, ProviderConfig};
-use crate::d1::D1Client;
+use crate::d1::{D1Client, ROUTE_TIME_ADJUSTMENTS_TABLE};
 use crate::error::ProcessorError;
 use crate::schema::SchemaCatalog;
 use std::fs;
@@ -56,9 +56,18 @@ impl DatabaseRotator {
     let new_uuid = self.d1_client.create_database(&new_db_name).await?;
     println!("[{}] Created new database {} with UUID {}", provider.name, new_db_name, new_uuid);
 
+    let has_route_time_adjustments = SchemaCatalog::has_table(&provider.name, ROUTE_TIME_ADJUSTMENTS_TABLE);
+
     let setup = async {
       println!("[{}] Applying base schema to new database...", provider.name);
       self.d1_client.execute_schema(&new_uuid, base_statements).await?;
+
+      if has_route_time_adjustments {
+        let copied = self.d1_client.copy_route_time_adjustments(&provider.database_id, &new_uuid).await?;
+        if copied > 0 {
+          println!("[{}] Preserved {copied} route_time_adjustments row(s) in new database.", provider.name);
+        }
+      }
 
       let path = self.providers_path.clone();
       let record = DatabaseRotationRecord {

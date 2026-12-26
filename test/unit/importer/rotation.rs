@@ -107,3 +107,88 @@ database_id = "db-old"
   assert_eq!(reloaded.budget_database()?.database_id, "in-memory-uuid-1");
   Ok(())
 }
+
+#[tokio::test]
+async fn rotate_if_needed_preserves_route_time_adjustments() -> Result<(), Box<dyn std::error::Error>> {
+  let transport = InMemoryTransport::new();
+  let client = D1Client::with_in_memory(transport.clone(), 100, 1_000);
+  transport.set_database_info(D1DatabaseInfo { name: "gtfs-rapid-rail-kl-old".to_owned(), file_size: 200 }, 1);
+  let base_count = SchemaCatalog::base_schema_statements("rapid-rail-kl").ok_or("rapid-rail-kl base schema missing")?.len();
+  transport.push_query_response(vec![ok_rows_result(Vec::new()); base_count]);
+  transport.push_query_response(vec![ok_rows_result(vec![
+    serde_json::json!({ "route_id": "KJ", "adjustment_secs": 90, "updated_at": "2026-12-26 12:00:00" }),
+    serde_json::json!({ "route_id": "AG", "adjustment_secs": -30, "updated_at": "2026-12-26 12:05:00" }),
+  ])]);
+  transport.push_query_response(vec![ok_rows_result(Vec::new())]);
+
+  let seq = ROTATION_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+  let path = std::env::temp_dir().join(format!("my-gtfs-worker-rotate-adjustments-test-{}-{seq}.toml", std::process::id()));
+  let _cleanup = TempFile(path.clone());
+  std::fs::write(
+    &path,
+    r#"budget_provider = "ktmb"
+
+[[providers]]
+name = "rapid-rail-kl"
+is_active = true
+static_url = "https://example.invalid/"
+static_provider = "rapid-rail-kl"
+database_id = "db-rail-old"
+"#,
+  )?;
+
+  let rotator = DatabaseRotator::new(client, &path, 100, 10);
+  let mut provider = test_provider("rapid-rail-kl", "db-rail-old");
+  rotator.rotate_if_needed(&mut provider).await?;
+  assert_eq!(provider.database_id, "in-memory-uuid-1");
+
+  let recorded = transport.recorded_queries();
+  let select_query = recorded.iter().find(|q| q.sql.contains("SELECT route_id, adjustment_secs, updated_at FROM route_time_adjustments")).ok_or("missing select query")?;
+  assert_eq!(select_query.db_id, "db-rail-old");
+
+  let insert_query = recorded.iter().find(|q| q.sql.contains("INSERT INTO \"route_time_adjustments\"")).ok_or("missing insert query")?;
+  assert_eq!(insert_query.db_id, "in-memory-uuid-1");
+  let raw_json = insert_query.params.first().and_then(serde_json::Value::as_str).ok_or("missing JSON payload param")?;
+  let rows: Vec<serde_json::Value> = serde_json::from_str(raw_json)?;
+  assert_eq!(rows, vec![serde_json::json!(["KJ", 90, "2026-12-26 12:00:00"]), serde_json::json!(["AG", -30, "2026-12-26 12:05:00"])]);
+
+  // Pre-migration database without route_time_adjustments still rotates cleanly.
+  let premig_transport = InMemoryTransport::new();
+  let premig_client = D1Client::with_in_memory(premig_transport.clone(), 100, 1_000);
+  premig_transport.set_database_info(D1DatabaseInfo { name: "gtfs-rapid-rail-kl-legacy".to_owned(), file_size: 200 }, 1);
+  premig_transport.push_query_response(vec![ok_rows_result(Vec::new()); base_count]);
+  premig_transport.push_outcome(Err(D1Error::ApiError("HTTP 400: no such table: route_time_adjustments".to_owned()).into()));
+  let premig_seq = ROTATION_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+  let premig_path = std::env::temp_dir().join(format!("my-gtfs-worker-rotate-premig-test-{}-{premig_seq}.toml", std::process::id()));
+  let _premig_cleanup = TempFile(premig_path.clone());
+  std::fs::write(
+    &premig_path,
+    r#"budget_provider = "ktmb"
+
+[[providers]]
+name = "rapid-rail-kl"
+is_active = true
+static_url = "https://example.invalid/"
+static_provider = "rapid-rail-kl"
+database_id = "db-rail-legacy"
+"#,
+  )?;
+  let premig_rotator = DatabaseRotator::new(premig_client, &premig_path, 100, 10);
+  let mut premig_provider = test_provider("rapid-rail-kl", "db-rail-legacy");
+  premig_rotator.rotate_if_needed(&mut premig_provider).await?;
+  assert_eq!(premig_provider.database_id, "in-memory-uuid-1");
+  assert!(premig_transport.deleted_databases().is_empty());
+
+  // Malformed row aborts rotation and cleans up the orphaned new database.
+  let bad_transport = InMemoryTransport::new();
+  let bad_client = D1Client::with_in_memory(bad_transport.clone(), 100, 1_000);
+  bad_transport.set_database_info(D1DatabaseInfo { name: "gtfs-rapid-rail-kl-bad".to_owned(), file_size: 200 }, 1);
+  bad_transport.push_query_response(vec![ok_rows_result(Vec::new()); base_count]);
+  bad_transport.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "route_id": "KJ", "adjustment_secs": "not-an-int", "updated_at": "2026-12-26 12:00:00" })])]);
+  let bad_rotator = DatabaseRotator::new(bad_client, &path, 100, 10);
+  let mut bad_provider = test_provider("rapid-rail-kl", "db-rail-bad");
+  assert!(bad_rotator.rotate_if_needed(&mut bad_provider).await.is_err());
+  assert_eq!(bad_provider.database_id, "db-rail-bad");
+  assert_eq!(bad_transport.deleted_databases(), vec!["in-memory-uuid-1"]);
+  Ok(())
+}

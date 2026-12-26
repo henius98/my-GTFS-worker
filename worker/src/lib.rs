@@ -8,6 +8,7 @@ mod busyness;
 mod data;
 mod database;
 mod map;
+mod route_adjustments;
 mod schedule;
 mod sql;
 mod status;
@@ -19,6 +20,7 @@ use std::str::FromStr;
 
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
 use chrono_tz::Tz;
+use futures_util::future::join_all;
 use serde_json::json;
 use worker::{Cache, Context, Date, Env, Method, Request, Response, Result, Url, event};
 
@@ -68,6 +70,35 @@ pub(crate) fn cache_response(ctx: &Context, cache_key: String, response: &mut Re
     let _ = Cache::default().put(cache_key, cached_response).await;
   });
   Ok(())
+}
+
+pub(crate) async fn purge_cache_keys(keys: Vec<String>) {
+  if keys.is_empty() {
+    return;
+  }
+  let _ = join_all(keys.into_iter().map(|key| async move {
+    let _ = Cache::default().delete(key, false).await;
+  }))
+  .await;
+}
+
+pub(crate) async fn read_json_body<T: serde::de::DeserializeOwned>(req: &mut Request, max_bytes: usize) -> Result<std::result::Result<(T, Vec<u8>), Response>> {
+  if let Some(raw_len) = req.headers().get("Content-Length").ok().flatten()
+    && let Ok(content_len) = raw_len.trim().parse::<usize>()
+    && content_len > max_bytes
+  {
+    return Ok(Err(json_error(413, &format!("Payload exceeds maximum size of {max_bytes} bytes"))?));
+  }
+
+  let body_bytes = req.bytes().await?;
+  if body_bytes.len() > max_bytes {
+    return Ok(Err(json_error(413, &format!("Payload exceeds maximum size of {max_bytes} bytes"))?));
+  }
+
+  match serde_json::from_slice(&body_bytes) {
+    Ok(payload) => Ok(Ok((payload, body_bytes))),
+    Err(err) => Ok(Err(json_error(400, &format!("Invalid JSON payload: {err}"))?)),
+  }
 }
 
 pub(crate) fn parse_required_var<T>(env: &Env, name: &str, parse: impl FnOnce(&str) -> Option<T>, requirement: &str) -> Result<T> {
@@ -194,6 +225,7 @@ pub async fn fetch_route(mut req: Request, env: Env, ctx: Context) -> Result<Res
       (Some(provider), Some("status"), None, None) => status::handle(&req, &env, ctx, &url, provider).await,
       (Some(provider), Some("busyness"), None, None) => busyness::handle(&req, &env, ctx, &url, provider).await,
       (Some(provider), Some("map"), None, None) => map::handle(&req, &env, ctx, &url, provider).await,
+      (Some(provider), Some("route-adjustments"), None, None) => route_adjustments::handle(&mut req, &env, ctx, &url, provider).await,
       (Some(provider), Some("sql"), None, None) => sql::handle(&mut req, &env, provider).await,
       (Some(provider), Some("schedule"), None, None) => schedule::handle(&mut req, &env, &url, provider).await,
       (Some(provider), Some("data"), Some(table_name), None) => data::handle(&req, &env, &url, provider, table_name).await,

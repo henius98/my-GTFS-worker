@@ -29,6 +29,8 @@ tags:
     description: Admin-protected manual timetable uploads.
   - name: Map
     description: GeoJSON transit network routes and stops.
+  - name: Route Adjustments
+    description: Customizable per-route stop-time adjustments.
   - name: Busyness
     description: Pre-aggregated daily station ridership and busyness profiles.
 paths:
@@ -365,6 +367,186 @@ paths:
           "$ref": "#/components/responses/RateLimitExceeded"
         "500":
           "$ref": "#/components/responses/InternalServerError"
+  "/{provider}/route-adjustments":
+    parameters:
+      - "$ref": "#/components/parameters/RouteAdjustmentsProvider"
+    get:
+      tags: [Route Adjustments]
+      operationId: getRouteTimeAdjustments
+      summary: Get customizable per-route stop-time adjustments for a provider
+      description: "Returns every route in `routes` with its customizable signed `adjustment_secs` offset (defaulting to `0` when unset) and last `updated_at` timestamp (`null` when unset). Edge-cached for `WORKER_API_CACHE_TTL_SECONDS` (currently `60`s)."
+      responses:
+        "200":
+          description: Per-route stop-time adjustments.
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+            Cache-Control:
+              "$ref": "#/components/headers/CacheControl"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/RouteAdjustmentsResponse"
+        "400":
+          "$ref": "#/components/responses/BadRequestJson"
+        "404":
+          description: "Provider does not exist, DB is unavailable, or schema lacks `route_time_adjustments`."
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: Route time adjustments are not available for this provider
+        "405":
+          description: "Method not allowed. Only `GET` and `PUT` are accepted."
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+            Allow:
+              "$ref": "#/components/headers/Allow"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: Method not allowed
+        "429":
+          "$ref": "#/components/responses/RateLimitExceeded"
+        "500":
+          "$ref": "#/components/responses/InternalServerError"
+        "503":
+          description: Database query failed.
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: Route time adjustments are unavailable
+    put:
+      tags: [Route Adjustments]
+      operationId: upsertRouteTimeAdjustments
+      summary: Upsert customizable per-route stop-time adjustments for a provider
+      description: "Partially upserts per-route `adjustment_secs` values (`-3600` to `3600` seconds) for existing `route_id` rows in `routes`, preserving untouched routes. Purges the edge cache for `/route-adjustments`. Requires `WORKER_ADMIN_KEY` via `Authorization: Bearer <key>` or `X-Admin-Key: <key>`."
+      security:
+        - BearerAuth: []
+        - AdminKeyHeader: []
+      requestBody:
+        required: true
+        description: "Map of `route_id` to signed adjustment in seconds (`-3600..=3600`)."
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/RouteAdjustmentsUpdateRequest"
+      responses:
+        "200":
+          description: Updated per-route stop-time adjustments.
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+            Cache-Control:
+              "$ref": "#/components/headers/CacheControl"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/RouteAdjustmentsResponse"
+        "400":
+          description: "Invalid JSON body, adjustment range, or unknown `route_id`."
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing or invalid admin key.
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: Unauthorized
+        "403":
+          description: "`WORKER_ADMIN_KEY` is not configured."
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: "Forbidden: WORKER_ADMIN_KEY is not configured"
+        "404":
+          description: "Provider does not exist, DB is unavailable, or schema lacks `route_time_adjustments`."
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: Route time adjustments are not available for this provider
+        "405":
+          description: "Method not allowed. Only `GET` and `PUT` are accepted."
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+            Allow:
+              "$ref": "#/components/headers/Allow"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: Method not allowed
+        "413":
+          description: "Request body exceeds `65536` bytes."
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+        "429":
+          "$ref": "#/components/responses/RateLimitExceeded"
+        "500":
+          description: Failed to save route time adjustments or unhandled Worker error.
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: Failed to save route time adjustments
+            "text/plain":
+              schema:
+                type: string
+              example: Internal Server Error
+        "503":
+          description: Route lookup query failed.
+          headers:
+            Access-Control-Allow-Origin:
+              "$ref": "#/components/headers/CorsAllowOrigin"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+              example:
+                error: Route lookup is unavailable
   "/{provider}/busyness":
     parameters:
       - "$ref": "#/components/parameters/BusynessProvider"
@@ -602,6 +784,15 @@ components:
         type: string
         enum: [rapid-rail-kl]
       example: rapid-rail-kl
+    RouteAdjustmentsProvider:
+      name: provider
+      in: path
+      required: true
+      description: "Active provider whose D1 schema exposes `route_time_adjustments`, matched case-insensitively."
+      schema:
+        type: string
+        enum: [rapid-rail-kl]
+      example: rapid-rail-kl
     Table:
       name: table
       in: path
@@ -612,7 +803,7 @@ components:
         - `mybas-johor`: `0_dataset_versions`, `0_import_progress`, `agency`, `areas`, `calendar`, `fare_leg_rules`, `fare_media`, `fare_products`, `rider_categories`, `routes`, `shapes`, `stop_areas`, `stop_times`, `stops`, `trips`
         - `ktmb`: `0_daily_import_budget`, `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `calendar_dates`, `routes`, `stop_times`, `stops`, `trips`
         - `rapid-bus-mrtfeeder`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `calendar_dates`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
-        - `rapid-rail-kl`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `frequencies`, `routes`, `segment_busyness`, `shapes`, `station_busyness`, `stop_times`, `stops`, `trips`
+        - `rapid-rail-kl`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `frequencies`, `route_time_adjustments`, `routes`, `segment_busyness`, `shapes`, `station_busyness`, `stop_times`, `stops`, `trips`
         - `rapid-bus-kl`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `frequencies`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
         - `rapid-bus-penang`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
         - `central-pahang-omnibus`: `0_dataset_versions`, `0_import_progress`, `calendar`, `routes`, `stop_times`, `stops`, `trips`
@@ -631,6 +822,7 @@ components:
           - fare_products
           - frequencies
           - rider_categories
+          - route_time_adjustments
           - routes
           - segment_busyness
           - shapes
@@ -1266,3 +1458,56 @@ components:
           description: "Included when `kind=segments` or `kind=all`."
           items:
             "$ref": "#/components/schemas/BusynessSegment"
+    RouteAdjustment:
+      type: object
+      required:
+        - route_id
+        - route_short_name
+        - route_long_name
+        - adjustment_secs
+        - updated_at
+      additionalProperties: false
+      properties:
+        route_id:
+          type: string
+        route_short_name:
+          type: [string, "null"]
+        route_long_name:
+          type: [string, "null"]
+        adjustment_secs:
+          type: integer
+          format: int64
+          minimum: -3600
+          maximum: 3600
+          description: "Signed stop-time adjustment in seconds (defaults to `0` when unset)."
+        updated_at:
+          type: [string, "null"]
+          description: "UTC timestamp of the last update, or `null` when never customized."
+    RouteAdjustmentsResponse:
+      type: object
+      required: [provider, adjustments]
+      additionalProperties: false
+      properties:
+        provider:
+          type: string
+        adjustments:
+          type: array
+          items:
+            "$ref": "#/components/schemas/RouteAdjustment"
+    RouteAdjustmentsUpdateRequest:
+      type: object
+      required: [adjustments]
+      additionalProperties: false
+      properties:
+        adjustments:
+          type: object
+          minProperties: 1
+          description: "Map of `route_id` to signed adjustment in seconds (`-3600..=3600`)."
+          additionalProperties:
+            type: integer
+            format: int64
+            minimum: -3600
+            maximum: 3600
+          example:
+            KJ: 60
+            AG: -30

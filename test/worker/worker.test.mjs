@@ -1469,3 +1469,230 @@ test("GET /rapid-rail-kl/busyness serves station busyness profiles, filters, and
   const postRes = await worker.fetch("/rapid-rail-kl/busyness", { method: "POST" });
   assert.equal(postRes.status, 405);
 });
+
+test("GET and PUT /rapid-rail-kl/route-adjustments manage per-route adjustments, expose on /data, and purge cache", async () => {
+  await worker.applyD1Migrations("DB_RAPID_RAIL_KL");
+  const { DB_RAPID_RAIL_KL: db } = await worker.getEnv();
+  await db.batch([
+    db.prepare("DELETE FROM route_time_adjustments"),
+    db.prepare("DELETE FROM stop_times"),
+    db.prepare("DELETE FROM shapes"),
+    db.prepare("DELETE FROM trips"),
+    db.prepare("DELETE FROM calendar"),
+    db.prepare("DELETE FROM stops"),
+    db.prepare("DELETE FROM routes"),
+    db
+      .prepare("INSERT INTO routes (route_id, route_short_name, route_long_name, route_color) VALUES (?, ?, ?, ?)")
+      .bind("AG", "AGL", "Ampang Line", "e57200"),
+    db
+      .prepare("INSERT INTO routes (route_id, route_short_name, route_long_name, route_color) VALUES (?, ?, ?, ?)")
+      .bind("KJ", "KJL", "Kelana Jaya Line", "D50032"),
+    db
+      .prepare("INSERT INTO calendar (service_id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date) VALUES (?, 1, 1, 1, 1, 1, 1, 1, 20260101, 20271231)")
+      .bind("ALL"),
+    db
+      .prepare("INSERT INTO stops (stop_id, stop_name, stop_lat, stop_lon, route_id) VALUES (?, ?, ?, ?, ?)")
+      .bind("AG11", "CHAN SOW LIN", 3.1277, 101.7156, "AG"),
+    db
+      .prepare("INSERT INTO stops (stop_id, stop_name, stop_lat, stop_lon, route_id) VALUES (?, ?, ?, ?, ?)")
+      .bind("KJ15", "KL SENTRAL", 3.1341, 101.6861, "KJ"),
+    db
+      .prepare("INSERT INTO shapes (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence) VALUES (?, ?, ?, ?)")
+      .bind("shp_AG_0", 3.1277, 101.7156, 1),
+    db
+      .prepare("INSERT INTO shapes (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence) VALUES (?, ?, ?, ?)")
+      .bind("shp_AG_0", 3.13, 101.72, 2),
+    db
+      .prepare("INSERT INTO shapes (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence) VALUES (?, ?, ?, ?)")
+      .bind("shp_KJ_0", 3.1341, 101.6861, 1),
+    db
+      .prepare("INSERT INTO shapes (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence) VALUES (?, ?, ?, ?)")
+      .bind("shp_KJ_0", 3.14, 101.69, 2),
+    db
+      .prepare("INSERT INTO trips (route_id, service_id, trip_id, direction_id, shape_id) VALUES (?, ?, ?, 0, ?)")
+      .bind("AG", "ALL", "AG_0", "shp_AG_0"),
+    db
+      .prepare("INSERT INTO trips (route_id, service_id, trip_id, direction_id, shape_id) VALUES (?, ?, ?, 0, ?)")
+      .bind("KJ", "ALL", "KJ_0", "shp_KJ_0"),
+    db
+      .prepare("INSERT INTO stop_times (route_id, direction_id, trip_id, arrival_time, departure_time, stop_id, stop_sequence) VALUES (?, 0, ?, ?, ?, ?, 1)")
+      .bind("AGL", "AG_0", "06:00:00", "06:00:18", "AG11"),
+    db
+      .prepare("INSERT INTO stop_times (route_id, direction_id, trip_id, arrival_time, departure_time, stop_id, stop_sequence) VALUES (?, 0, ?, ?, ?, ?, 1)")
+      .bind("KJL", "KJ_0", "06:00:00", "06:00:18", "KJ15")
+  ]);
+
+  // Initial GET returns all routes defaulting to 0 and warms the edge cache.
+  const initialGet = await worker.fetch("/rapid-rail-kl/route-adjustments");
+  assert.equal(initialGet.status, 200);
+  const initialBody = await initialGet.json();
+  assert.equal(initialBody.provider, "rapid-rail-kl");
+  assert.deepEqual(initialBody.adjustments, [
+    { route_id: "AG", route_short_name: "AGL", route_long_name: "Ampang Line", adjustment_secs: 0, updated_at: null },
+    { route_id: "KJ", route_short_name: "KJL", route_long_name: "Kelana Jaya Line", adjustment_secs: 0, updated_at: null }
+  ]);
+
+  // /map omits adjustment_secs so immutable daily map caches never serve stale adjustments.
+  const initialMap = await worker.fetch("/rapid-rail-kl/map");
+  assert.equal(initialMap.status, 200);
+  const initialMapRoutes = (await initialMap.json()).features.filter((f) => f.properties.kind === "route");
+  assert.ok(initialMapRoutes.length > 0 && initialMapRoutes.every((f) => !("adjustment_secs" in f.properties)));
+
+  // Providers without route_time_adjustments return 404 on /route-adjustments.
+  const ktmbAdj = await worker.fetch("/ktmb/route-adjustments");
+  assert.equal(ktmbAdj.status, 404);
+  const ktmbPut = await worker.fetch("/ktmb/route-adjustments", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ adjustments: { R1: 30 } })
+  });
+  assert.equal(ktmbPut.status, 404);
+
+  // Validation and method checks.
+  const badQuery = await worker.fetch("/rapid-rail-kl/route-adjustments?foo=bar");
+  assert.equal(badQuery.status, 400);
+  const wrongMethod = await worker.fetch("/rapid-rail-kl/route-adjustments", { method: "POST" });
+  assert.equal(wrongMethod.status, 405);
+  assert.equal(wrongMethod.headers.get("allow"), "GET, PUT");
+  const unknownRoute = await worker.fetch("/rapid-rail-kl/route-adjustments", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ adjustments: { KJL: 60 } })
+  });
+  assert.equal(unknownRoute.status, 400);
+  const outOfRange = await worker.fetch("/rapid-rail-kl/route-adjustments", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ adjustments: { KJ: 3601 } })
+  });
+  assert.equal(outOfRange.status, 400);
+  const emptyPut = await worker.fetch("/rapid-rail-kl/route-adjustments", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ adjustments: {} })
+  });
+  assert.equal(emptyPut.status, 400);
+  const tooLarge = await worker.fetch("/rapid-rail-kl/route-adjustments", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: " ".repeat(65_537)
+  });
+  assert.equal(tooLarge.status, 413);
+
+  // Partial upsert updates KJ without touching AG, purges /route-adjustments cache, and exposes via /data.
+  const firstPut = await worker.fetch("/rapid-rail-kl/route-adjustments", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ adjustments: { KJ: 90 } })
+  });
+  assert.equal(firstPut.status, 200);
+  assert.equal(firstPut.headers.get("cache-control"), "no-store");
+  const firstPutBody = await firstPut.json();
+  assert.equal(firstPutBody.adjustments.find((a) => a.route_id === "AG").adjustment_secs, 0);
+  assert.equal(firstPutBody.adjustments.find((a) => a.route_id === "AG").updated_at, null);
+  assert.equal(firstPutBody.adjustments.find((a) => a.route_id === "KJ").adjustment_secs, 90);
+  assert.ok(firstPutBody.adjustments.find((a) => a.route_id === "KJ").updated_at);
+
+  const afterFirstGet = await worker.fetch("/rapid-rail-kl/route-adjustments");
+  assert.equal(afterFirstGet.status, 200);
+  assert.equal((await afterFirstGet.json()).adjustments.find((a) => a.route_id === "KJ").adjustment_secs, 90);
+
+  const dataRes = await worker.fetch("/rapid-rail-kl/data/route_time_adjustments");
+  assert.equal(dataRes.status, 200);
+  const dataBody = await dataRes.json();
+  assert.equal(dataBody.data.length, 1);
+  assert.equal(dataBody.data[0].route_id, "KJ");
+  assert.equal(dataBody.data[0].adjustment_secs, 90);
+
+  // Second partial upsert updates AG and preserves KJ.
+  const secondPut = await worker.fetch("/rapid-rail-kl/route-adjustments", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ adjustments: { AG: -45 } })
+  });
+  assert.equal(secondPut.status, 200);
+  const secondPutBody = await secondPut.json();
+  assert.deepEqual(
+    secondPutBody.adjustments.map((a) => [a.route_id, a.adjustment_secs]),
+    [
+      ["AG", -45],
+      ["KJ", 90]
+    ]
+  );
+
+  // Explicit 0 resets a route's adjustment while keeping the other intact.
+  const resetPut = await worker.fetch("/rapid-rail-kl/route-adjustments", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ adjustments: { KJ: 0 } })
+  });
+  assert.equal(resetPut.status, 200);
+  assert.deepEqual(
+    (await resetPut.json()).adjustments.map((a) => [a.route_id, a.adjustment_secs]),
+    [
+      ["AG", -45],
+      ["KJ", 0]
+    ]
+  );
+});
+
+test("enforces admin auth on PUT /rapid-rail-kl/route-adjustments", async () => {
+  const authServer = createTestHarness({
+    workers: [{ configPath: "./test/worker/wrangler.jsonc", env: "auth" }]
+  });
+  try {
+    await authServer.listen();
+    const authWorker = authServer.getWorker("my-gtfs-worker-test-auth");
+    await authWorker.applyD1Migrations("DB_RAPID_RAIL_KL");
+    const { DB_RAPID_RAIL_KL: db } = await authWorker.getEnv();
+    await db.prepare("INSERT OR REPLACE INTO routes (route_id, route_short_name, route_long_name) VALUES (?, ?, ?)").bind("KJ", "KJL", "Kelana Jaya Line").run();
+
+    const unauth = await authWorker.fetch("/rapid-rail-kl/route-adjustments", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adjustments: { KJ: 30 } })
+    });
+    assert.equal(unauth.status, 401);
+
+    const wrongKey = await authWorker.fetch("/rapid-rail-kl/route-adjustments", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Admin-Key": "wrong" },
+      body: JSON.stringify({ adjustments: { KJ: 30 } })
+    });
+    assert.equal(wrongKey.status, 401);
+
+    const bearerOk = await authWorker.fetch("/rapid-rail-kl/route-adjustments", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer test-secret" },
+      body: JSON.stringify({ adjustments: { KJ: 30 } })
+    });
+    assert.equal(bearerOk.status, 200);
+
+    const headerKeyOk = await authWorker.fetch("/rapid-rail-kl/route-adjustments", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
+      body: JSON.stringify({ adjustments: { KJ: -15 } })
+    });
+    assert.equal(headerKeyOk.status, 200);
+  } finally {
+    await authServer.close();
+  }
+
+  // WORKER_ALLOW_ANONYMOUS_SQL=true must NOT unlock PUT /route-adjustments when WORKER_ADMIN_KEY is unset.
+  const noKeyServer = createTestHarness({
+    workers: [{ configPath: "./test/worker/wrangler.jsonc", env: "no_admin_key" }]
+  });
+  try {
+    await noKeyServer.listen();
+    const noKeyWorker = noKeyServer.getWorker("my-gtfs-worker-test-no_admin_key");
+    await noKeyWorker.applyD1Migrations("DB_RAPID_RAIL_KL");
+    const forbidden = await noKeyWorker.fetch("/rapid-rail-kl/route-adjustments", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adjustments: { KJ: 30 } })
+    });
+    assert.equal(forbidden.status, 403);
+  } finally {
+    await noKeyServer.close();
+  }
+});

@@ -34,6 +34,8 @@ const SAVE_FILE_PROGRESS_SQL: &str = include_str!("sql/save_file_progress.sql");
 const DELETE_FILE_PROGRESS_SQL: &str = include_str!("sql/delete_file_progress.sql");
 const COMPLETE_FILE_PROGRESS_SQL: &str = include_str!("sql/complete_file_progress.sql");
 const UPSERT_FILE_PROGRESS_SQL: &str = include_str!("sql/upsert_file_progress.sql");
+const GET_ROUTE_TIME_ADJUSTMENTS_SQL: &str = include_str!("sql/get_route_time_adjustments.sql");
+pub(crate) const ROUTE_TIME_ADJUSTMENTS_TABLE: &str = "route_time_adjustments";
 
 #[derive(Error, Debug)]
 pub enum D1Error {
@@ -695,6 +697,35 @@ impl D1Client {
     // necessarily safe to replay.
     self.metadata_batch(db_id, &queries, queries.len() as u64 * METADATA_STATEMENT_WRITE_RESERVE).await?;
     Ok(())
+  }
+
+  pub(crate) async fn copy_route_time_adjustments(&self, from_db_id: &str, to_db_id: &str) -> Result<usize, D1Error> {
+    let rows = match self.select_rows(from_db_id, GET_ROUTE_TIME_ADJUSTMENTS_SQL, Vec::new()).await {
+      Ok(rows) => rows,
+      Err(error) if error.to_string().to_ascii_lowercase().contains("no such table") => return Ok(0),
+      Err(error) => return Err(error),
+    };
+    if rows.is_empty() {
+      return Ok(0);
+    }
+    let mut payload = Vec::with_capacity(rows.len());
+    for row in &rows {
+      let route_id =
+        row.get("route_id").and_then(serde_json::Value::as_str).ok_or_else(|| D1Error::ApiError(format!("Malformed {ROUTE_TIME_ADJUSTMENTS_TABLE} row (missing string route_id): {row}")))?;
+      let adjustment_secs = row
+        .get("adjustment_secs")
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(|| D1Error::ApiError(format!("Malformed {ROUTE_TIME_ADJUSTMENTS_TABLE} row (missing integer adjustment_secs): {row}")))?;
+      let updated_at =
+        row.get("updated_at").and_then(serde_json::Value::as_str).ok_or_else(|| D1Error::ApiError(format!("Malformed {ROUTE_TIME_ADJUSTMENTS_TABLE} row (missing string updated_at): {row}")))?;
+      payload.push(serde_json::json!([route_id, adjustment_secs, updated_at]));
+    }
+    let count = payload.len();
+    let json_payload = serde_json::to_string(&payload).map_err(|error| D1Error::ApiError(format!("Failed to serialize {ROUTE_TIME_ADJUSTMENTS_TABLE}: {error}")))?;
+    let sql = SchemaCatalog::positional_insert_sql(ROUTE_TIME_ADJUSTMENTS_TABLE, &["route_id", "adjustment_secs", "updated_at"]);
+    let query = D1Query { sql: &sql, params: vec![json_payload.into()] };
+    self.metadata_batch(to_db_id, &[query], count as u64 + METADATA_STATEMENT_WRITE_RESERVE).await?;
+    Ok(count)
   }
 
   pub async fn delete_database(&self, db_id: &str) -> Result<(), D1Error> {

@@ -146,6 +146,7 @@ def build_openapi_spec() -> dict[str, Any]:
   departure_times_providers_text = ", ".join(f"`{provider}`" for provider in map_departure_times_providers)
   provider_tables = load_provider_tables(providers)
   busyness_providers = [provider for provider, tables in provider_tables.items() if "station_busyness" in tables or "segment_busyness" in tables]
+  route_adjustment_providers = [provider for provider, tables in provider_tables.items() if "route_time_adjustments" in tables]
   all_tables = sorted({table for tables in provider_tables.values() for table in tables})
   worker_vars = load_worker_vars()
 
@@ -206,6 +207,7 @@ def build_openapi_spec() -> dict[str, Any]:
       {"name": "SQL", "description": "Admin-protected read-only SQL queries."},
       {"name": "Schedule", "description": "Admin-protected manual timetable uploads."},
       {"name": "Map", "description": "GeoJSON transit network routes and stops."},
+      {"name": "Route Adjustments", "description": "Customizable per-route stop-time adjustments."},
       {"name": "Busyness", "description": "Pre-aggregated daily station ridership and busyness profiles."},
     ],
     "paths": {
@@ -570,6 +572,192 @@ def build_openapi_spec() -> dict[str, Any]:
           },
         },
       },
+      "/{provider}/route-adjustments": {
+        "parameters": [{"$ref": "#/components/parameters/RouteAdjustmentsProvider"}],
+        "get": {
+          "tags": ["Route Adjustments"],
+          "operationId": "getRouteTimeAdjustments",
+          "summary": "Get customizable per-route stop-time adjustments for a provider",
+          "description": (
+            "Returns every route in `routes` with its customizable signed `adjustment_secs` offset (defaulting to `0` when unset) "
+            "and last `updated_at` timestamp (`null` when unset). "
+            f"Edge-cached for `WORKER_API_CACHE_TTL_SECONDS` (currently `{api_cache_ttl}`s)."
+          ),
+          "responses": {
+            "200": {
+              "description": "Per-route stop-time adjustments.",
+              "headers": {
+                "Access-Control-Allow-Origin": cors_header_ref,
+                "Cache-Control": cache_control_ref,
+              },
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/RouteAdjustmentsResponse"}
+                }
+              },
+            },
+            "400": {"$ref": "#/components/responses/BadRequestJson"},
+            "404": {
+              "description": "Provider does not exist, DB is unavailable, or schema lacks `route_time_adjustments`.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Route time adjustments are not available for this provider"},
+                }
+              },
+            },
+            "405": {
+              "description": "Method not allowed. Only `GET` and `PUT` are accepted.",
+              "headers": {
+                "Access-Control-Allow-Origin": cors_header_ref,
+                "Allow": allow_header_ref,
+              },
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Method not allowed"},
+                }
+              },
+            },
+            "429": {"$ref": "#/components/responses/RateLimitExceeded"},
+            "500": {"$ref": "#/components/responses/InternalServerError"},
+            "503": {
+              "description": "Database query failed.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Route time adjustments are unavailable"},
+                }
+              },
+            },
+          },
+        },
+        "put": {
+          "tags": ["Route Adjustments"],
+          "operationId": "upsertRouteTimeAdjustments",
+          "summary": "Upsert customizable per-route stop-time adjustments for a provider",
+          "description": (
+            "Partially upserts per-route `adjustment_secs` values (`-3600` to `3600` seconds) for existing `route_id` rows "
+            "in `routes`, preserving untouched routes. Purges the edge cache for `/route-adjustments`. "
+            "Requires `WORKER_ADMIN_KEY` via `Authorization: Bearer <key>` or `X-Admin-Key: <key>`."
+          ),
+          "security": [
+            {"BearerAuth": []},
+            {"AdminKeyHeader": []},
+          ],
+          "requestBody": {
+            "required": True,
+            "description": "Map of `route_id` to signed adjustment in seconds (`-3600..=3600`).",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/RouteAdjustmentsUpdateRequest"}
+              }
+            },
+          },
+          "responses": {
+            "200": {
+              "description": "Updated per-route stop-time adjustments.",
+              "headers": {
+                "Access-Control-Allow-Origin": cors_header_ref,
+                "Cache-Control": cache_control_ref,
+              },
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/RouteAdjustmentsResponse"}
+                }
+              },
+            },
+            "400": {
+              "description": "Invalid JSON body, adjustment range, or unknown `route_id`.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                }
+              },
+            },
+            "401": {
+              "description": "Missing or invalid admin key.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Unauthorized"},
+                }
+              },
+            },
+            "403": {
+              "description": "`WORKER_ADMIN_KEY` is not configured.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Forbidden: WORKER_ADMIN_KEY is not configured"},
+                }
+              },
+            },
+            "404": {
+              "description": "Provider does not exist, DB is unavailable, or schema lacks `route_time_adjustments`.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Route time adjustments are not available for this provider"},
+                }
+              },
+            },
+            "405": {
+              "description": "Method not allowed. Only `GET` and `PUT` are accepted.",
+              "headers": {
+                "Access-Control-Allow-Origin": cors_header_ref,
+                "Allow": allow_header_ref,
+              },
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Method not allowed"},
+                }
+              },
+            },
+            "413": {
+              "description": "Request body exceeds `65536` bytes.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                }
+              },
+            },
+            "429": {"$ref": "#/components/responses/RateLimitExceeded"},
+            "500": {
+              "description": "Failed to save route time adjustments or unhandled Worker error.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Failed to save route time adjustments"},
+                },
+                "text/plain": {
+                  "schema": {"type": "string"},
+                  "example": "Internal Server Error",
+                },
+              },
+            },
+            "503": {
+              "description": "Route lookup query failed.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Route lookup is unavailable"},
+                }
+              },
+            },
+          },
+        },
+      },
       "/{provider}/busyness": {
         "parameters": [{"$ref": "#/components/parameters/BusynessProvider"}],
         "get": {
@@ -826,6 +1014,17 @@ def build_openapi_spec() -> dict[str, Any]:
             **({"enum": busyness_providers} if busyness_providers else {}),
           },
           "example": busyness_providers[0] if busyness_providers else "rapid-rail-kl",
+        },
+        "RouteAdjustmentsProvider": {
+          "name": "provider",
+          "in": "path",
+          "required": True,
+          "description": "Active provider whose D1 schema exposes `route_time_adjustments`, matched case-insensitively.",
+          "schema": {
+            "type": "string",
+            **({"enum": route_adjustment_providers} if route_adjustment_providers else {}),
+          },
+          "example": route_adjustment_providers[0] if route_adjustment_providers else "rapid-rail-kl",
         },
         "Table": {
           "name": "table",
@@ -1340,6 +1539,64 @@ def build_openapi_spec() -> dict[str, Any]:
               "description": "Included when `kind=segments` or `kind=all`.",
               "items": {"$ref": "#/components/schemas/BusynessSegment"},
             },
+          },
+        },
+        "RouteAdjustment": {
+          "type": "object",
+          "required": [
+            "route_id",
+            "route_short_name",
+            "route_long_name",
+            "adjustment_secs",
+            "updated_at",
+          ],
+          "additionalProperties": False,
+          "properties": {
+            "route_id": {"type": "string"},
+            "route_short_name": {"type": ["string", "null"]},
+            "route_long_name": {"type": ["string", "null"]},
+            "adjustment_secs": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": -3600,
+              "maximum": 3600,
+              "description": "Signed stop-time adjustment in seconds (defaults to `0` when unset).",
+            },
+            "updated_at": {
+              "type": ["string", "null"],
+              "description": "UTC timestamp of the last update, or `null` when never customized.",
+            },
+          },
+        },
+        "RouteAdjustmentsResponse": {
+          "type": "object",
+          "required": ["provider", "adjustments"],
+          "additionalProperties": False,
+          "properties": {
+            "provider": {"type": "string"},
+            "adjustments": {
+              "type": "array",
+              "items": {"$ref": "#/components/schemas/RouteAdjustment"},
+            },
+          },
+        },
+        "RouteAdjustmentsUpdateRequest": {
+          "type": "object",
+          "required": ["adjustments"],
+          "additionalProperties": False,
+          "properties": {
+            "adjustments": {
+              "type": "object",
+              "minProperties": 1,
+              "description": "Map of `route_id` to signed adjustment in seconds (`-3600..=3600`).",
+              "additionalProperties": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": -3600,
+                "maximum": 3600,
+              },
+              "example": {"KJ": 60, "AG": -30},
+            }
           },
         },
       },

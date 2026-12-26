@@ -19,6 +19,10 @@ path = "importer/resume_checkpoint.rs"
 name = "map_sql"
 path = "worker/map_sql.rs"
 
+[[test]]
+name = "route_adjustments_sql"
+path = "worker/route_adjustments_sql.rs"
+
 [[bin]]
 name = "benchmark_json_payload"
 path = "importer/benchmark_json_payload.rs"

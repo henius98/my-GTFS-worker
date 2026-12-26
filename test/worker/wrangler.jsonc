@@ -58,6 +58,12 @@
           "database_name": "gtfs-worker-central-pahang-omnibus-auth-test",
           "database_id": "00000000-0000-0000-0000-000000000005",
           "migrations_dir": "../../migrations/central-pahang-omnibus"
+        },
+        {
+          "binding": "DB_RAPID_RAIL_KL",
+          "database_name": "gtfs-worker-rapid-rail-kl-auth-test",
+          "database_id": "00000000-0000-0000-0000-000000000008",
+          "migrations_dir": "../../migrations/rapid-rail-kl"
         }
       ]
     },
@@ -85,6 +91,12 @@
           "database_name": "gtfs-worker-no-admin-cp-test",
           "database_id": "00000000-0000-0000-0000-000000000007",
           "migrations_dir": "../../migrations/central-pahang-omnibus"
+        },
+        {
+          "binding": "DB_RAPID_RAIL_KL",
+          "database_name": "gtfs-worker-no-admin-rail-test",
+          "database_id": "00000000-0000-0000-0000-000000000009",
+          "migrations_dir": "../../migrations/rapid-rail-kl"
         }
       ]
     }

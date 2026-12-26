@@ -23,6 +23,10 @@ impl SchemaCatalog {
     include!(concat!(env!("OUT_DIR"), "/schemas.rs"))
   }
 
+  pub(crate) fn has_table(provider_name: &str, table_name: &str) -> bool {
+    Self::provider_schemas(provider_name).is_some_and(|tables| tables.iter().any(|(table, _)| table.eq_ignore_ascii_case(table_name)))
+  }
+
   pub fn base_schema_statements(provider_name: &str) -> Option<&'static [&'static str]> {
     include!(concat!(env!("OUT_DIR"), "/base_schema_sql.rs"))
   }

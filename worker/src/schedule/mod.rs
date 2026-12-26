@@ -1,9 +1,8 @@
 use std::collections::{BTreeSet, HashSet};
 
-use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use worker::wasm_bindgen::JsValue;
-use worker::{Cache, D1PreparedStatement, Env, Method, Request, Response, Result, Url};
+use worker::{D1PreparedStatement, Env, Method, Request, Response, Result, Url};
 
 use crate::auth::{self, AnonymousAccess, AuthErrorFormat};
 use crate::database::{self, ProviderDb};
@@ -457,16 +456,6 @@ fn build_replace_statements(db: &ProviderDb, schedule: &NormalizedSchedule, vers
   Ok(statements)
 }
 
-async fn purge_cache_keys(keys: Vec<String>) {
-  if keys.is_empty() {
-    return;
-  }
-  let _ = join_all(keys.into_iter().map(|key| async move {
-    let _ = Cache::default().delete(key, false).await;
-  }))
-  .await;
-}
-
 pub async fn handle(req: &mut Request, env: &Env, url: &Url, provider: &str) -> Result<Response> {
   if req.method() != Method::Put {
     return crate::method_not_allowed("PUT", true);
@@ -488,21 +477,9 @@ pub async fn handle(req: &mut Request, env: &Env, url: &Url, provider: &str) -> 
   let max_bytes = crate::schedule_max_bytes(env)?;
   let max_rows = crate::schedule_max_rows(env)?;
 
-  if let Some(raw_len) = req.headers().get("Content-Length").ok().flatten()
-    && let Ok(content_len) = raw_len.trim().parse::<usize>()
-    && content_len > max_bytes
-  {
-    return crate::json_error(413, &format!("Payload exceeds maximum size of {max_bytes} bytes"));
-  }
-
-  let body_bytes = req.bytes().await?;
-  if body_bytes.len() > max_bytes {
-    return crate::json_error(413, &format!("Payload exceeds maximum size of {max_bytes} bytes"));
-  }
-
-  let payload: SchedulePayload = match serde_json::from_slice(&body_bytes) {
-    Ok(payload) => payload,
-    Err(err) => return crate::json_error(400, &format!("Invalid JSON payload: {err}")),
+  let (payload, body_bytes) = match crate::read_json_body::<SchedulePayload>(req, max_bytes).await? {
+    Ok(parsed) => parsed,
+    Err(response) => return Ok(response),
   };
 
   let schedule = match normalize_schedule(payload, max_rows) {
@@ -536,7 +513,7 @@ pub async fn handle(req: &mut Request, env: &Env, url: &Url, provider: &str) -> 
   for route_id in cache_route_ids {
     keys_to_purge.push(crate::map::cache_key_for_date(url, provider, Some(&route_id), today));
   }
-  purge_cache_keys(keys_to_purge).await;
+  crate::purge_cache_keys(keys_to_purge).await;
 
   let response = UploadResponse {
     provider: provider.to_ascii_lowercase(),

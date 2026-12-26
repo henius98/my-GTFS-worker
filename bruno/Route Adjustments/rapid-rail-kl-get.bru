@@ -1,0 +1,20 @@
+meta {
+  name: rapid-rail-kl route adjustments (GET)
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/rapid-rail-kl/route-adjustments
+  body: none
+  auth: none
+}
+
+headers {
+  Accept: application/json
+}
+
+docs {
+  Returns every rapid-rail-kl route with its customizable stop-time adjustment_secs (default 0) and updated_at timestamp.
+  Successful responses are edge-cached for WORKER_API_CACHE_TTL_SECONDS.
+}

@@ -1,0 +1,31 @@
+meta {
+  name: rapid-rail-kl route adjustments (PUT)
+  type: http
+  seq: 2
+}
+
+put {
+  url: {{baseUrl}}/rapid-rail-kl/route-adjustments
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-Admin-Key: {{adminKey}}
+}
+
+body:json {
+  {
+    "adjustments": {
+      "KJ": 60,
+      "AG": -30
+    }
+  }
+}
+
+docs {
+  Partially upserts per-route stop-time adjustment_secs (-3600..=3600) for existing rapid-rail-kl routes.
+  Requires WORKER_ADMIN_KEY via Authorization: Bearer or X-Admin-Key.
+  Purges the edge cache for /route-adjustments.
+}

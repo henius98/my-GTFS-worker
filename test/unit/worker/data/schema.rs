@@ -40,3 +40,12 @@ fn map_departure_times_detection_matches_providers_toml() {
     assert!(!include_map_departure_times(provider), "{provider}");
   }
 }
+
+#[test]
+fn route_time_adjustments_detection_matches_provider_schemas() {
+  assert!(has_route_time_adjustments("rapid-rail-kl"));
+  assert!(has_route_time_adjustments("RAPID-RAIL-KL"));
+  for provider in ["ktmb", "mybas-johor", "rapid-bus-kl", "rapid-bus-mrtfeeder", "rapid-bus-penang", "central-pahang-omnibus", "unknown-provider"] {
+    assert!(!has_route_time_adjustments(provider), "{provider}");
+  }
+}

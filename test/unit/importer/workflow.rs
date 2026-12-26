@@ -546,6 +546,7 @@ database_id = "db-rail-old"
   let base_stmt_count = crate::schema::SchemaCatalog::base_schema_statements("rapid-rail-kl").ok_or("missing base schema")?.len();
   transport.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 5_000 })])]); // acquire_daily_budget
   transport.push_query_response(vec![ok_rows(Vec::new()); base_stmt_count]); // execute_schema on rotated DB
+  transport.push_query_response(vec![ok_rows(Vec::new())]); // copy_route_time_adjustments (select from old DB)
   transport.push_query_response(vec![ok_rows(Vec::new())]); // get_dataset_version
   transport.push_query_response(vec![ok_rows(Vec::new())]); // get_files_progress (GTFS)
   transport.push_query_response(vec![ok_rows(Vec::new()); 3]); // prepare_staging (drop, create, init progress)

@@ -20,6 +20,10 @@ pub(crate) fn include_map_departure_times(provider: &str) -> bool {
   has_map_departure_times(provider) && has_column(provider, "stop_times", "departure_time")
 }
 
+pub(crate) fn has_route_time_adjustments(provider: &str) -> bool {
+  has_column(provider, "route_time_adjustments", "adjustment_secs")
+}
+
 #[cfg(test)]
 #[path = "../../../test/unit/worker/data/schema.rs"]
 mod tests;
