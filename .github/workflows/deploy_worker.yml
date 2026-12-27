@@ -73,12 +73,28 @@ jobs:
       - name: Commit Updated Provider Config
         if: always()
         run: |
-          if ! git diff --quiet providers.toml wrangler.toml; then
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add providers.toml wrangler.toml
-            git commit -m "chore: sync providers.toml and wrangler.toml from deploy"
-            git push
-          else
+          if git diff --quiet providers.toml wrangler.toml; then
             echo "No changes in providers.toml or wrangler.toml."
+            exit 0
           fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add providers.toml wrangler.toml
+          git commit -m "chore: sync providers.toml and wrangler.toml from deploy"
+
+          branch="${GITHUB_REF_NAME:-main}"
+          for attempt in 1 2 3; do
+            if ! git pull --rebase --autostash origin "$branch"; then
+              git rebase --abort 2>/dev/null || true
+              echo "::error::Rebase conflict with origin/$branch while syncing providers.toml and wrangler.toml."
+              exit 1
+            fi
+            if git push origin "HEAD:$branch"; then
+              exit 0
+            fi
+            echo "Push attempt $attempt failed; retrying..."
+          done
+
+          echo "::error::Failed to push updated provider config after 3 attempts."
+          exit 1
