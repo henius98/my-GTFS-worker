@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use worker::{Cache, Context, D1PreparedStatement, D1Result, D1Type, Env, Method, Request, Response, Result, Url};
 
 mod sql_render;
+mod timetable;
 
 use crate::database::{self, ProviderDb};
 
@@ -113,9 +114,19 @@ enum FeatureProperties<'a> {
     route_color: Option<&'a str>,
   },
   #[serde(rename = "route")]
-  SegmentRoute { route_id: String, geometry_source: &'static str, route_short_name: Option<&'a str>, route_long_name: Option<&'a str>, route_color: Option<&'a str> },
+  SegmentRoute {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operator_id: Option<String>,
+    route_id: String,
+    geometry_source: &'static str,
+    route_short_name: Option<&'a str>,
+    route_long_name: Option<&'a str>,
+    route_color: Option<&'a str>,
+  },
   #[serde(rename = "stop")]
   Stop {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operator_id: Option<String>,
     route_id: String,
     stop_id: String,
     stop_name: Option<String>,
@@ -196,6 +207,7 @@ impl ServiceDate {
 
 #[derive(Debug, PartialEq, Eq)]
 struct MapParams {
+  operator_id: Option<String>,
   route_ids: Vec<String>,
   date: ServiceDate,
 }
@@ -211,12 +223,24 @@ fn active_services_cte(date: ServiceDate, has_calendar_dates: bool) -> String {
   template.trim_end().replace("__WEEKDAY__", date.weekday).replace("__DATE__", &date.yyyymmdd.to_string())
 }
 
-fn parse_params(url: &Url, default_date: ServiceDate, max_routes: usize) -> std::result::Result<MapParams, (u16, Cow<'static, str>)> {
+fn parse_params(url: &Url, default_date: ServiceDate, max_routes: usize, allow_operator_id: bool) -> std::result::Result<MapParams, (u16, Cow<'static, str>)> {
   const INVALID_ROUTE_ID: &str = "Expected at most one route_id parameter with non-empty comma-separated route IDs";
+  const INVALID_OPERATOR_ID: &str = "Expected at most one non-empty operator_id parameter";
+  let mut operator_id: Option<String> = None;
   let mut route_ids: Option<Vec<String>> = None;
   let mut date = None;
   for (key, value) in url.query_pairs() {
     match key.as_ref() {
+      "operator_id" if allow_operator_id => {
+        if operator_id.is_some() {
+          return Err((400, Cow::Borrowed(INVALID_OPERATOR_ID)));
+        }
+        let trimmed = value.trim();
+        if trimmed.is_empty() || trimmed.len() > crate::MAX_IDENTIFIER_BYTES {
+          return Err((400, Cow::Borrowed(INVALID_OPERATOR_ID)));
+        }
+        operator_id = Some(trimmed.to_owned());
+      }
       "route_id" => {
         if route_ids.is_some() {
           return Err((400, Cow::Borrowed(INVALID_ROUTE_ID)));
@@ -229,18 +253,24 @@ fn parse_params(url: &Url, default_date: ServiceDate, max_routes: usize) -> std:
         }
         date = Some(parse_service_date(&value).map_err(|(status, message)| (status, Cow::Borrowed(message)))?);
       }
-      _ => return Err((400, Cow::Borrowed("Unexpected query parameter; expected route_id and/or date"))),
+      _ => {
+        let message = if allow_operator_id { "Unexpected query parameter; expected operator_id, route_id, and/or date" } else { "Unexpected query parameter; expected route_id and/or date" };
+        return Err((400, Cow::Borrowed(message)));
+      }
     }
   }
-  Ok(MapParams { route_ids: route_ids.unwrap_or_default(), date: date.unwrap_or(default_date) })
+  Ok(MapParams { operator_id, route_ids: route_ids.unwrap_or_default(), date: date.unwrap_or(default_date) })
 }
 
-pub(crate) fn cache_key_for_date(url: &Url, provider: &str, route_id: Option<&str>, date: NaiveDate) -> String {
-  route_cache_key(url, provider, route_id, ServiceDate::from_naive_date(date))
+pub(crate) fn cache_key_for_date(url: &Url, provider: &str, operator_id: Option<&str>, route_id: Option<&str>, date: NaiveDate) -> String {
+  route_cache_key(url, provider, operator_id, route_id, ServiceDate::from_naive_date(date))
 }
 
-fn route_cache_key(url: &Url, provider: &str, route_id: Option<&str>, date: ServiceDate) -> String {
+fn route_cache_key(url: &Url, provider: &str, operator_id: Option<&str>, route_id: Option<&str>, date: ServiceDate) -> String {
   let mut cache_url = crate::canonical_cache_url(url, provider, "map");
+  if let Some(operator_id) = operator_id {
+    cache_url.query_pairs_mut().append_pair("operator_id", operator_id);
+  }
   if let Some(route_id) = route_id {
     cache_url.query_pairs_mut().append_pair("route_id", route_id);
   }
@@ -378,6 +408,7 @@ fn build_features<'a>(routes: &'a HashMap<String, MapRoute>, paths: RoutePaths, 
       kind: "Feature",
       geometry: Geometry::MultiLineString(lines),
       properties: FeatureProperties::SegmentRoute {
+        operator_id: None,
         route_id,
         geometry_source: "stop_sequence",
         route_short_name: route.and_then(|r| r.route_short_name.as_deref()),
@@ -393,6 +424,7 @@ fn build_features<'a>(routes: &'a HashMap<String, MapRoute>, paths: RoutePaths, 
         kind: "Feature",
         geometry: Geometry::Point(position),
         properties: FeatureProperties::Stop {
+          operator_id: None,
           route_id: stop.route_id,
           stop_id: stop.stop_id,
           stop_name: stop.stop_name,
@@ -432,6 +464,81 @@ fn merge_route_features(by_route: BTreeMap<String, Vec<serde_json::Value>>) -> V
   }
   route_features.extend(stop_features);
   route_features
+}
+
+struct RouteCacheScope<'a> {
+  url: &'a Url,
+  provider: &'a str,
+  operator_id: Option<&'a str>,
+  date: ServiceDate,
+}
+
+impl RouteCacheScope<'_> {
+  fn key(&self, route_id: Option<&str>) -> String {
+    route_cache_key(self.url, self.provider, self.operator_id, route_id, self.date)
+  }
+}
+
+async fn lookup_single_cached_route(cache_key: &str, cache_control: &str) -> Result<Option<Response>> {
+  if let Ok(Some(response)) = Cache::default().get(cache_key, false).await {
+    let headers = response.headers().clone();
+    headers.set("Cache-Control", cache_control)?;
+    return Ok(Some(response.with_headers(headers)));
+  }
+  Ok(None)
+}
+
+async fn lookup_cached_routes(scope: &RouteCacheScope<'_>, route_ids: &[String]) -> (BTreeMap<String, Vec<serde_json::Value>>, Vec<String>) {
+  let cache_lookups = join_all(route_ids.iter().map(|route_id| {
+    let key = scope.key(Some(route_id));
+    async move {
+      let response = Cache::default().get(&key, false).await.ok().flatten();
+      (route_id.as_str(), response)
+    }
+  }))
+  .await;
+
+  let mut features_by_route: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
+  let mut missing_route_ids = Vec::new();
+  for (route_id, cached) in cache_lookups {
+    if let Some(mut response) = cached
+      && let Ok(collection) = response.json::<CachedFeatureCollection>().await
+    {
+      features_by_route.insert(route_id.to_owned(), collection.features);
+    } else {
+      missing_route_ids.push(route_id.to_owned());
+    }
+  }
+  (features_by_route, missing_route_ids)
+}
+
+fn cache_and_merge_routes(
+  ctx: &Context,
+  scope: &RouteCacheScope<'_>,
+  cache_control: &str,
+  mut features_by_route: BTreeMap<String, Vec<serde_json::Value>>,
+  fetched_by_route: BTreeMap<String, Vec<serde_json::Value>>,
+  has_inactive_route: bool,
+) -> Result<Response> {
+  if !fetched_by_route.is_empty() {
+    let mut cache_writes = Vec::with_capacity(fetched_by_route.len());
+    for (route_id, route_values) in fetched_by_route {
+      let mut route_response = Response::from_json(&FeatureCollection { kind: "FeatureCollection", features: &route_values })?;
+      route_response.headers_mut().set("Cache-Control", cache_control)?;
+      cache_writes.push((scope.key(Some(&route_id)), route_response));
+      features_by_route.insert(route_id, route_values);
+    }
+    cache_responses(ctx, cache_writes);
+  }
+
+  if features_by_route.is_empty() {
+    let message = if has_inactive_route { "Route does not operate on the requested date" } else { "Not found route_id" };
+    return crate::json_error(404, message);
+  }
+  let features = merge_route_features(features_by_route);
+  let mut response = Response::from_json(&FeatureCollection { kind: "FeatureCollection", features })?;
+  response.headers_mut().set("Cache-Control", cache_control)?;
+  Ok(response)
 }
 
 async fn query_filtered_routes(db: &ProviderDb, provider: &str, route_ids: &[String], active_services: &str, has_shapes: bool) -> Result<Option<FilteredRoutes>> {
@@ -571,11 +678,17 @@ pub async fn handle(req: &Request, env: &Env, ctx: Context, url: &Url, provider:
   let now = crate::current_time(env)?.with_timezone(&crate::default_timezone(env)?);
   let today = ServiceDate::from_naive_date(now.date_naive());
   let max_routes = crate::map_max_routes(env)?;
-  let MapParams { route_ids, date } = match parse_params(url, today, max_routes) {
+  let is_timetable = crate::data::schema::is_timetable_schema(provider);
+  let params = match parse_params(url, today, max_routes, is_timetable) {
     Ok(params) => params,
     Err((status, message)) => return crate::json_error(status, &message),
   };
   let cache_control = map_cache_control(now, crate::map_cache_expire_time(env)?);
+
+  if is_timetable {
+    return timetable::handle(env, ctx, url, provider, params, cache_control).await;
+  }
+  let MapParams { route_ids, date, .. } = params;
 
   if route_ids.len() > 1 {
     let db = match database::for_provider(env, provider, "map") {
@@ -583,27 +696,9 @@ pub async fn handle(req: &Request, env: &Env, ctx: Context, url: &Url, provider:
       Err(_) => return crate::json_error(404, "Database is unavailable for this provider"),
     };
 
-    let cache_lookups = join_all(route_ids.iter().map(|route_id| {
-      let key = route_cache_key(url, provider, Some(route_id), date);
-      async move {
-        let response = Cache::default().get(&key, false).await.ok().flatten();
-        (route_id.as_str(), response)
-      }
-    }))
-    .await;
-
-    let mut features_by_route: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
-    let mut missing_route_ids = Vec::new();
-    for (route_id, cached) in cache_lookups {
-      if let Some(mut response) = cached
-        && let Ok(collection) = response.json::<CachedFeatureCollection>().await
-      {
-        features_by_route.insert(route_id.to_owned(), collection.features);
-      } else {
-        missing_route_ids.push(route_id.to_owned());
-      }
-    }
-
+    let scope = RouteCacheScope { url, provider, operator_id: None, date };
+    let (features_by_route, missing_route_ids) = lookup_cached_routes(&scope, &route_ids).await;
+    let mut fetched_by_route = BTreeMap::new();
     let mut has_inactive_route = false;
     if !missing_route_ids.is_empty() {
       let active_services = active_services_cte(date, crate::data::schema::has_column(provider, "calendar_dates", "service_id"));
@@ -614,35 +709,20 @@ pub async fn handle(req: &Request, env: &Env, ctx: Context, url: &Url, provider:
         Some(FilteredRoutes::NoActiveTrips) => has_inactive_route = true,
         Some(FilteredRoutes::Active(MapData { routes, paths, segments, stops })) => {
           let routes_map: HashMap<String, MapRoute> = routes.into_iter().map(|route| (route.route_id.clone(), route)).collect();
-          let fetched_by_route = group_features_by_route(&routes_map, paths, segments, stops);
-          let mut cache_writes = Vec::with_capacity(fetched_by_route.len());
-          for (route_id, route_features) in fetched_by_route {
-            let route_values: Vec<serde_json::Value> = route_features.iter().map(serde_json::to_value).collect::<std::result::Result<_, _>>()?;
-            let mut route_response = Response::from_json(&FeatureCollection { kind: "FeatureCollection", features: &route_values })?;
-            route_response.headers_mut().set("Cache-Control", &cache_control)?;
-            cache_writes.push((route_cache_key(url, provider, Some(&route_id), date), route_response));
-            features_by_route.insert(route_id, route_values);
+          for (route_id, route_features) in group_features_by_route(&routes_map, paths, segments, stops) {
+            let route_values = route_features.iter().map(serde_json::to_value).collect::<std::result::Result<_, _>>()?;
+            fetched_by_route.insert(route_id, route_values);
           }
-          cache_responses(&ctx, cache_writes);
         }
       }
     }
 
-    if features_by_route.is_empty() {
-      let message = if has_inactive_route { "Route does not operate on the requested date" } else { "Not found route_id" };
-      return crate::json_error(404, message);
-    }
-    let features = merge_route_features(features_by_route);
-    let mut response = Response::from_json(&FeatureCollection { kind: "FeatureCollection", features })?;
-    response.headers_mut().set("Cache-Control", &cache_control)?;
-    return Ok(response);
+    return cache_and_merge_routes(&ctx, &scope, &cache_control, features_by_route, fetched_by_route, has_inactive_route);
   }
 
-  let cache_key = route_cache_key(url, provider, route_ids.first().map(String::as_str), date);
-  if let Ok(Some(response)) = Cache::default().get(&cache_key, false).await {
-    let headers = response.headers().clone();
-    headers.set("Cache-Control", &cache_control)?;
-    return Ok(response.with_headers(headers));
+  let cache_key = RouteCacheScope { url, provider, operator_id: None, date }.key(route_ids.first().map(String::as_str));
+  if let Some(response) = lookup_single_cached_route(&cache_key, &cache_control).await? {
+    return Ok(response);
   }
 
   let db = match database::for_provider(env, provider, "map") {

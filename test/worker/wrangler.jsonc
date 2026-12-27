@@ -27,10 +27,10 @@
       "migrations_dir": "../../migrations/rapid-bus-kl"
     },
     {
-      "binding": "DB_CENTRAL_PAHANG_OMNIBUS",
-      "database_name": "gtfs-worker-central-pahang-omnibus-test",
+      "binding": "DB_INTERCITY_BUS",
+      "database_name": "gtfs-worker-intercity-bus-test",
       "database_id": "00000000-0000-0000-0000-000000000003",
-      "migrations_dir": "../../migrations/central-pahang-omnibus"
+      "migrations_dir": "../../migrations/intercity-bus"
     },
     {
       "binding": "DB_RAPID_RAIL_KL",
@@ -54,10 +54,10 @@
       },
       "d1_databases": [
         {
-          "binding": "DB_CENTRAL_PAHANG_OMNIBUS",
-          "database_name": "gtfs-worker-central-pahang-omnibus-auth-test",
+          "binding": "DB_INTERCITY_BUS",
+          "database_name": "gtfs-worker-intercity-bus-auth-test",
           "database_id": "00000000-0000-0000-0000-000000000005",
-          "migrations_dir": "../../migrations/central-pahang-omnibus"
+          "migrations_dir": "../../migrations/intercity-bus"
         },
         {
           "binding": "DB_RAPID_RAIL_KL",
@@ -87,10 +87,10 @@
           "migrations_dir": "../../migrations/ktmb"
         },
         {
-          "binding": "DB_CENTRAL_PAHANG_OMNIBUS",
-          "database_name": "gtfs-worker-no-admin-cp-test",
+          "binding": "DB_INTERCITY_BUS",
+          "database_name": "gtfs-worker-no-admin-intercity-test",
           "database_id": "00000000-0000-0000-0000-000000000007",
-          "migrations_dir": "../../migrations/central-pahang-omnibus"
+          "migrations_dir": "../../migrations/intercity-bus"
         },
         {
           "binding": "DB_RAPID_RAIL_KL",

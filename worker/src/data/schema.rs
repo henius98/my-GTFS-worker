@@ -17,7 +17,11 @@ pub(crate) fn is_manual(provider: &str) -> bool {
 }
 
 pub(crate) fn include_map_departure_times(provider: &str) -> bool {
-  has_map_departure_times(provider) && has_column(provider, "stop_times", "departure_time")
+  has_map_departure_times(provider) && (has_column(provider, "stop_times", "departure_time") || has_column(provider, "departures", "departure_time"))
+}
+
+pub(crate) fn is_timetable_schema(provider: &str) -> bool {
+  has_column(provider, "departures", "departure_time") && has_column(provider, "route_stops", "stop_sequence")
 }
 
 pub(crate) fn has_route_time_adjustments(provider: &str) -> bool {

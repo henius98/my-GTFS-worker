@@ -281,9 +281,9 @@ paths:
     put:
       tags: [Schedule]
       operationId: replaceProviderSchedule
-      summary: "Replace a manual provider's timetable"
+      summary: "Replace one operator's timetable in a manual provider"
       description: |-
-        Atomically replaces the GTFS tables (`routes`, `stops`, `calendar`, `trips`, `stop_times`) and updates `0_import_progress` and `0_dataset_versions` for a `[[manual_providers]]` provider in one D1 batch.
+        Atomically replaces one operator's `routes`, `route_stops`, and `departures` while upserting `operators`, shared `stops`, per-operator `0_import_progress` (`<operator_id>.json`), and `0_dataset_versions` for a `[[manual_providers]]` provider in one D1 batch.
 
         Enforces `WORKER_SCHEDULE_MAX_BYTES` (`1048576` bytes) and `WORKER_SCHEDULE_MAX_ROWS` (`5000` expanded rows). Requires `WORKER_ADMIN_KEY` via `Authorization: Bearer <key>` or `X-Admin-Key: <key>`.
       security:
@@ -680,6 +680,15 @@ paths:
 
         Edge-cached per route until the next daily `WORKER_MAP_CACHE_EXPIRE_TIME` (`05:00` in `Asia/Kuala_Lumpur`); multi-route calls query D1 only for cache misses.
       parameters:
+        - name: operator_id
+          in: query
+          required: false
+          description: "Optional operator identifier filter (supported only for normalized timetable providers such as `intercity-bus`)."
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+          example: central-pahang-omnibus
         - name: route_id
           in: query
           required: false
@@ -764,7 +773,7 @@ components:
           - rapid-rail-kl
           - rapid-bus-kl
           - rapid-bus-penang
-          - central-pahang-omnibus
+          - intercity-bus
       example: mybas-johor
     ManualProvider:
       name: provider
@@ -773,8 +782,8 @@ components:
       description: "Active manual provider identifier (`[[manual_providers]]` in `providers.toml`, matched case-insensitively)."
       schema:
         type: string
-        enum: [central-pahang-omnibus]
-      example: central-pahang-omnibus
+        enum: [intercity-bus]
+      example: intercity-bus
     BusynessProvider:
       name: provider
       in: path
@@ -806,7 +815,7 @@ components:
         - `rapid-rail-kl`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `frequencies`, `route_time_adjustments`, `routes`, `segment_busyness`, `shapes`, `station_busyness`, `stop_times`, `stops`, `trips`
         - `rapid-bus-kl`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `frequencies`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
         - `rapid-bus-penang`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
-        - `central-pahang-omnibus`: `0_dataset_versions`, `0_import_progress`, `calendar`, `routes`, `stop_times`, `stops`, `trips`
+        - `intercity-bus`: `0_dataset_versions`, `0_import_progress`, `departures`, `operators`, `route_stops`, `routes`, `stops`
       schema:
         type: string
         enum:
@@ -817,11 +826,14 @@ components:
           - areas
           - calendar
           - calendar_dates
+          - departures
           - fare_leg_rules
           - fare_media
           - fare_products
           - frequencies
+          - operators
           - rider_categories
+          - route_stops
           - route_time_adjustments
           - routes
           - segment_busyness
@@ -1090,6 +1102,9 @@ components:
         kind:
           type: string
           const: route
+        operator_id:
+          type: string
+          description: "Operator identifier (present for multi-operator timetable providers such as `intercity-bus`)."
         route_id:
           type: string
         geometry_source:
@@ -1114,6 +1129,9 @@ components:
         kind:
           type: string
           const: stop
+        operator_id:
+          type: string
+          description: "Operator identifier (present for multi-operator timetable providers such as `intercity-bus`)."
         route_id:
           type: string
         stop_id:
@@ -1130,7 +1148,7 @@ components:
           description: Aggregated arrival times ordered by trip_id and stop_sequence.
         departure_times:
           type: string
-          description: "Aggregated departure times aligned with arrival_times (present for providers with `map_departure_times = true`: `ktmb`, `rapid-rail-kl`)."
+          description: "Aggregated departure times aligned with arrival_times (present for providers with `map_departure_times = true`: `ktmb`, `rapid-rail-kl`, `intercity-bus`)."
     ShapeRouteFeature:
       type: object
       required: [type, geometry, properties]
@@ -1172,6 +1190,24 @@ components:
         - "$ref": "#/components/schemas/ShapeRouteFeature"
         - "$ref": "#/components/schemas/SegmentRouteFeature"
         - "$ref": "#/components/schemas/StopFeature"
+    ScheduleOperatorInput:
+      type: object
+      required: [id, name]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        name:
+          type: string
+          minLength: 1
+        website:
+          type: [string, "null"]
+        phone:
+          type: [string, "null"]
+        notes:
+          type: [string, "null"]
     ScheduleStopInput:
       type: object
       required: [id, name]
@@ -1183,10 +1219,73 @@ components:
           maxLength: 256
         name:
           type: string
+          minLength: 1
         lat:
           type: [number, "null"]
         lon:
           type: [number, "null"]
+        terminal_name:
+          type: [string, "null"]
+        platform:
+          type: [string, "null"]
+        notes:
+          type: [string, "null"]
+    ScheduleRouteStopDetail:
+      type: object
+      required: [stop_id]
+      additionalProperties: false
+      properties:
+        stop_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        offset_mins:
+          type: [integer, "null"]
+          minimum: 0
+        fare_from_origin:
+          type: [number, "null"]
+          minimum: 0
+        platform:
+          type: [string, "null"]
+        notes:
+          type: [string, "null"]
+    ScheduleDepartureDetail:
+      type: object
+      required: [time]
+      additionalProperties: false
+      properties:
+        id:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 256
+        time:
+          type: string
+          description: "Departure time in 24-hour (`HH:MM`, `HH:MM:SS`, including `>=24:00`) or 12-hour AM/PM (`6.00AM`, `1:00 PM`) format."
+        arrival_time:
+          type: [string, "null"]
+          description: Optional arrival time in 24-hour or 12-hour AM/PM format.
+        duration_mins:
+          type: [integer, "null"]
+          minimum: 0
+        days:
+          type: [array, "null"]
+          items:
+            type: string
+        effective_date:
+          type: [string, "null"]
+        end_date:
+          type: [string, "null"]
+        fare:
+          type: [number, "null"]
+          minimum: 0
+        currency:
+          type: [string, "null"]
+        bus_type:
+          type: [string, "null"]
+        platform:
+          type: [string, "null"]
+        notes:
+          type: [string, "null"]
     ScheduleRouteInput:
       type: object
       required: [id, name]
@@ -1198,38 +1297,79 @@ components:
           maxLength: 256
         name:
           type: string
+          minLength: 1
         short_name:
           type: [string, "null"]
+        origin_stop_id:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 256
+        destination_stop_id:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 256
         color:
           type: [string, "null"]
           description: "Optional hex color (leading `#` is stripped)."
-        stops:
-          type: array
-          items:
-            type: string
-            minLength: 1
-            maxLength: 256
-          description: Ordered stop IDs along this route direction.
-        departures:
-          type: array
-          items:
-            type: string
-          description: "Departure times in 24-hour (`HH:MM`, `HH:MM:SS`, including `>=24:00`) or 12-hour AM/PM (`6.00AM`, `1:00 PM`) format."
-    ScheduleUploadRequest:
-      type: object
-      additionalProperties: false
-      properties:
+        duration_mins:
+          type: [integer, "null"]
+          minimum: 0
+        fare:
+          type: [number, "null"]
+          minimum: 0
+        currency:
+          type: [string, "null"]
+        bus_type:
+          type: [string, "null"]
+        platform:
+          type: [string, "null"]
+        notes:
+          type: [string, "null"]
         effective_date:
           type: [string, "null"]
-          description: "Optional start date (`YYYY-MM-DD` or `YYYYMMDD`, default `19700101`)."
         end_date:
           type: [string, "null"]
-          description: "Optional end date (`YYYY-MM-DD` or `YYYYMMDD`, default `20991231`)."
         days:
           type: [array, "null"]
           items:
             type: string
-          description: "Optional active weekdays (`mon`..`sun` or full names; defaults to all 7 days)."
+        stops:
+          type: array
+          items:
+            oneOf:
+              - type: string
+                minLength: 1
+                maxLength: 256
+              - "$ref": "#/components/schemas/ScheduleRouteStopDetail"
+          description: Ordered stop IDs or stop detail objects along this route direction.
+        departures:
+          type: array
+          items:
+            oneOf:
+              - type: string
+              - "$ref": "#/components/schemas/ScheduleDepartureDetail"
+          description: "Departure times (shorthand strings) or detailed departure objects."
+    ScheduleUploadRequest:
+      type: object
+      required: [operator]
+      additionalProperties: false
+      properties:
+        operator:
+          "$ref": "#/components/schemas/ScheduleOperatorInput"
+        effective_date:
+          type: [string, "null"]
+          description: "Optional default start date (`YYYY-MM-DD` or `YYYYMMDD`, default `19700101`)."
+        end_date:
+          type: [string, "null"]
+          description: "Optional default end date (`YYYY-MM-DD` or `YYYYMMDD`, default `20991231`)."
+        days:
+          type: [array, "null"]
+          items:
+            type: string
+          description: "Optional default active weekdays (`mon`..`sun` or full names; defaults to all 7 days)."
+        currency:
+          type: [string, "null"]
+          description: "Optional default currency code (defaults to `MYR` when a fare is present)."
         stops:
           type: array
           items:
@@ -1241,34 +1381,36 @@ components:
     ScheduleUploadCounts:
       type: object
       required:
-        - routes
+        - operators
         - stops
-        - calendar
-        - trips
-        - stop_times
+        - routes
+        - route_stops
+        - departures
       additionalProperties: false
       properties:
-        routes:
+        operators:
           type: integer
-          minimum: 0
+          minimum: 1
         stops:
           type: integer
           minimum: 0
-        calendar:
-          type: integer
-          minimum: 1
-        trips:
+        routes:
           type: integer
           minimum: 0
-        stop_times:
+        route_stops:
+          type: integer
+          minimum: 0
+        departures:
           type: integer
           minimum: 0
     ScheduleUploadResponse:
       type: object
-      required: [provider, version, counts]
+      required: [provider, operator_id, version, counts]
       additionalProperties: false
       properties:
         provider:
+          type: string
+        operator_id:
           type: string
         version:
           type: string

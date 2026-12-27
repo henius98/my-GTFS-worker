@@ -10,11 +10,12 @@ fn parses_calendar_dates_in_iso_and_gtfs_formats() {
 }
 
 #[test]
-fn parses_weekdays_with_daily_default() {
-  assert_eq!(parse_days(None), Ok([true; 7]));
-  assert_eq!(parse_days(Some(vec!["Mon".into(), "friday".into(), "SUN".into()])), Ok([true, false, false, false, true, false, true]));
-  assert_eq!(parse_days(Some(Vec::new())), Ok([false; 7]));
-  assert!(parse_days(Some(vec!["funday".into()])).is_err());
+fn parses_weekdays_with_fallback() {
+  assert_eq!(parse_days(None, [true; 7]), Ok([true; 7]));
+  let days = vec!["Mon".into(), "friday".into(), "SUN".into()];
+  assert_eq!(parse_days(Some(&days), [true; 7]), Ok([true, false, false, false, true, false, true]));
+  assert_eq!(parse_days(Some(&[]), [true; 7]), Ok([false; 7]));
+  assert!(parse_days(Some(&["funday".into()]), [true; 7]).is_err());
 }
 
 #[test]
@@ -35,12 +36,19 @@ fn parses_24h_and_12h_departure_times() {
 }
 
 #[test]
-fn normalizes_departure_list_into_gtfs_tables() -> std::result::Result<(), Box<dyn std::error::Error>> {
+fn normalizes_shorthand_and_rich_timetable_with_cascading_defaults() -> std::result::Result<(), Box<dyn std::error::Error>> {
   let payload: SchedulePayload = serde_json::from_str(
     r##"{
+      "operator": {
+        "id": "central-pahang-omnibus",
+        "name": "Central Pahang Omnibus",
+        "phone": "+609-2221234",
+        "notes": "Stage & intercity bus"
+      },
       "effective_date": "2026-08-15",
       "stops": [
-        { "id": "bentong", "name": "Bentong", "lat": 3.522, "lon": 101.908 },
+        { "id": "bentong", "name": "Bentong", "lat": 3.522, "lon": 101.908, "terminal_name": "Bentong Terminal", "platform": "Bay 1" },
+        { "id": "karak", "name": "Karak" },
         { "id": "pekeliling", "name": "Pekeliling", "lat": 3.172, "lon": 101.698 }
       ],
       "routes": [
@@ -48,59 +56,101 @@ fn normalizes_departure_list_into_gtfs_tables() -> std::result::Result<(), Box<d
           "id": "bentong-pekeliling",
           "name": "Bentong -> Pekeliling",
           "color": "#E51B24",
-          "stops": ["bentong", "pekeliling"],
-          "departures": ["6.00AM", "1.00PM"]
+          "duration_mins": 75,
+          "fare": 10.0,
+          "bus_type": "Express",
+          "stops": [
+            { "stop_id": "bentong", "offset_mins": 0, "fare_from_origin": 0.0 },
+            { "stop_id": "karak", "offset_mins": 25, "fare_from_origin": 4.5, "notes": "Pick-up only" },
+            "pekeliling"
+          ],
+          "departures": [
+            "6.00AM",
+            {
+              "id": "fri-special",
+              "time": "1.00PM",
+              "arrival_time": "2.25PM",
+              "days": ["fri", "sat", "sun"],
+              "fare": 12.5,
+              "platform": "Bay 3",
+              "notes": "Weekend extra trip"
+            }
+          ]
         }
       ]
     }"##,
   )?;
 
   let schedule = normalize_schedule(payload, 5_000).map_err(|err| format!("{err:?}"))?;
-  assert_eq!(schedule.calendar, CalendarRow { service_id: "manual", days: [true; 7], start_date: 20260815, end_date: 20991231 });
+  assert_eq!(schedule.operator.operator_id, "central-pahang-omnibus");
+  assert_eq!(schedule.operator.operator_name, "Central Pahang Omnibus");
+  assert_eq!(schedule.operator.phone.as_deref(), Some("+609-2221234"));
+  assert_eq!(schedule.stops.len(), 3);
+  assert_eq!(schedule.stops[0].terminal_name.as_deref(), Some("Bentong Terminal"));
+  assert_eq!(schedule.stops[1].stop_lat, None);
+
   assert_eq!(schedule.routes.len(), 1);
+  assert_eq!(schedule.routes[0].origin_stop_id.as_deref(), Some("bentong"));
+  assert_eq!(schedule.routes[0].destination_stop_id.as_deref(), Some("pekeliling"));
   assert_eq!(schedule.routes[0].route_color.as_deref(), Some("E51B24"));
-  assert_eq!(schedule.stops.len(), 2);
-  assert_eq!(schedule.trips.len(), 2);
-  assert_eq!(schedule.trips[0].trip_id, "bentong-pekeliling-0001");
-  assert_eq!(schedule.trips[1].trip_id, "bentong-pekeliling-0002");
-  assert_eq!(schedule.stop_times.len(), 4);
-  assert_eq!(schedule.stop_times[0].arrival_time.as_deref(), Some("06:00:00"));
-  assert_eq!(schedule.stop_times[0].departure_time.as_deref(), Some("06:00:00"));
-  assert_eq!(schedule.stop_times[1].arrival_time, None);
-  assert_eq!(schedule.stop_times[1].stop_sequence, 2);
-  assert_eq!(schedule.stop_times[2].arrival_time.as_deref(), Some("13:00:00"));
+  assert_eq!(schedule.routes[0].currency.as_deref(), Some("MYR"));
+
+  assert_eq!(schedule.route_stops.len(), 3);
+  assert_eq!(schedule.route_stops[1].offset_mins, Some(25));
+  assert_eq!(schedule.route_stops[1].fare_from_origin, Some(4.5));
+  assert_eq!(schedule.route_stops[2].stop_id, "pekeliling");
+  assert_eq!(schedule.route_stops[2].stop_sequence, 3);
+
+  assert_eq!(schedule.departures.len(), 2);
+  assert_eq!(schedule.departures[0].departure_id, "bentong-pekeliling-0001");
+  assert_eq!(schedule.departures[0].departure_time, "06:00:00");
+  assert_eq!(schedule.departures[0].duration_mins, Some(75));
+  assert_eq!(schedule.departures[0].fare, Some(10.0));
+  assert_eq!(schedule.departures[0].currency.as_deref(), Some("MYR"));
+  assert_eq!(schedule.departures[0].bus_type.as_deref(), Some("Express"));
+  assert_eq!(schedule.departures[0].days, [true; 7]);
+  assert_eq!(schedule.departures[0].start_date, 20260815);
+  assert_eq!(schedule.departures[0].end_date, 20991231);
+
+  assert_eq!(schedule.departures[1].departure_id, "fri-special");
+  assert_eq!(schedule.departures[1].departure_time, "13:00:00");
+  assert_eq!(schedule.departures[1].arrival_time.as_deref(), Some("14:25:00"));
+  assert_eq!(schedule.departures[1].days, [false, false, false, false, true, true, true]);
+  assert_eq!(schedule.departures[1].fare, Some(12.5));
+  assert_eq!(schedule.departures[1].platform.as_deref(), Some("Bay 3"));
+  assert_eq!(schedule.departures[1].notes.as_deref(), Some("Weekend extra trip"));
   Ok(())
 }
 
 #[test]
-fn allows_lenient_partial_drafts_and_rejects_invalid_dates_coords_duplicates_and_row_overflow() -> std::result::Result<(), Box<dyn std::error::Error>> {
-  let draft: SchedulePayload = serde_json::from_str(
-    r#"{
-      "routes": [
-        {
-          "id": "draft-1",
-          "name": "Draft Route",
-          "stops": ["unlisted-stop"],
-          "departures": ["08:00"]
-        }
-      ]
-    }"#,
-  )?;
-  let schedule = normalize_schedule(draft, 5_000).map_err(|err| format!("{err:?}"))?;
-  assert_eq!(schedule.calendar.start_date, 19700101);
-  assert_eq!(schedule.calendar.end_date, 20991231);
-  assert_eq!(schedule.stops.len(), 0);
-  assert_eq!(schedule.trips.len(), 1);
-  assert_eq!(schedule.stop_times.len(), 1);
+fn validates_operator_dates_coords_fares_duplicates_and_row_overflow() -> std::result::Result<(), Box<dyn std::error::Error>> {
+  let empty_op: SchedulePayload = serde_json::from_str(r#"{ "operator": { "id": "op1", "name": "   " } }"#)?;
+  assert!(matches!(normalize_schedule(empty_op, 5_000), Err(ScheduleError::BadRequest(_))));
 
-  let bad_dates: SchedulePayload = serde_json::from_str(r#"{ "effective_date": "2026-09-01", "end_date": "2026-08-01" }"#)?;
+  let bad_dates: SchedulePayload = serde_json::from_str(r#"{ "operator": { "id": "op1", "name": "Op 1" }, "effective_date": "2026-09-01", "end_date": "2026-08-01" }"#)?;
   assert!(matches!(normalize_schedule(bad_dates, 5_000), Err(ScheduleError::BadRequest(_))));
 
-  let swapped_coords: SchedulePayload = serde_json::from_str(r#"{ "stops": [{ "id": "bentong", "name": "Bentong", "lat": 101.908, "lon": 3.522 }] }"#)?;
+  let swapped_coords: SchedulePayload = serde_json::from_str(r#"{ "operator": { "id": "op1", "name": "Op 1" }, "stops": [{ "id": "bentong", "name": "Bentong", "lat": 101.908, "lon": 3.522 }] }"#)?;
   assert!(matches!(normalize_schedule(swapped_coords, 5_000), Err(ScheduleError::BadRequest(_))));
+
+  let half_coords: SchedulePayload = serde_json::from_str(r#"{ "operator": { "id": "op1", "name": "Op 1" }, "stops": [{ "id": "bentong", "name": "Bentong", "lat": 3.522 }] }"#)?;
+  assert!(matches!(normalize_schedule(half_coords, 5_000), Err(ScheduleError::BadRequest(_))));
+
+  let dup_stops: SchedulePayload = serde_json::from_str(r#"{ "operator": { "id": "op1", "name": "Op 1" }, "stops": [{ "id": "bentong", "name": "A" }, { "id": "bentong", "name": "B" }] }"#)?;
+  assert!(matches!(normalize_schedule(dup_stops, 5_000), Err(ScheduleError::BadRequest(_))));
+
+  let blank_stop_name: SchedulePayload = serde_json::from_str(r#"{ "operator": { "id": "op1", "name": "Op 1" }, "stops": [{ "id": "bentong", "name": "   " }] }"#)?;
+  assert!(matches!(normalize_schedule(blank_stop_name, 5_000), Err(ScheduleError::BadRequest(_))));
+
+  let blank_route_name: SchedulePayload = serde_json::from_str(r#"{ "operator": { "id": "op1", "name": "Op 1" }, "routes": [{ "id": "r1", "name": "   " }] }"#)?;
+  assert!(matches!(normalize_schedule(blank_route_name, 5_000), Err(ScheduleError::BadRequest(_))));
+
+  let neg_fare: SchedulePayload = serde_json::from_str(r#"{ "operator": { "id": "op1", "name": "Op 1" }, "routes": [{ "id": "r1", "name": "R1", "fare": -1.0 }] }"#)?;
+  assert!(matches!(normalize_schedule(neg_fare, 5_000), Err(ScheduleError::BadRequest(_))));
 
   let dup_routes: SchedulePayload = serde_json::from_str(
     r#"{
+      "operator": { "id": "op1", "name": "Op 1" },
       "routes": [
         { "id": "main", "name": "Outbound", "stops": ["a", "b"], "departures": ["06:00"] },
         { "id": "main", "name": "Return", "stops": ["b", "a"], "departures": ["07:00"] }
@@ -109,21 +159,37 @@ fn allows_lenient_partial_drafts_and_rejects_invalid_dates_coords_duplicates_and
   )?;
   assert!(matches!(normalize_schedule(dup_routes, 5_000), Err(ScheduleError::BadRequest(_))));
 
+  let dup_deps: SchedulePayload = serde_json::from_str(
+    r#"{
+      "operator": { "id": "op1", "name": "Op 1" },
+      "routes": [
+        { "id": "r1", "name": "R1", "departures": [{ "id": "d1", "time": "06:00" }, { "id": "d1", "time": "07:00" }] }
+      ]
+    }"#,
+  )?;
+  assert!(matches!(normalize_schedule(dup_deps, 5_000), Err(ScheduleError::BadRequest(_))));
+
   let oversized: SchedulePayload = serde_json::from_str(
     r#"{
+      "operator": { "id": "op1", "name": "Op 1" },
       "routes": [
         { "id": "r1", "name": "Big", "stops": ["s1", "s2", "s3"], "departures": ["06:00", "07:00", "08:00"] }
       ]
     }"#,
   )?;
-  // 1 route + 0 stops + 1 calendar + 3 trips + 9 stop_times = 14 rows.
-  assert!(matches!(normalize_schedule(oversized, 13), Err(ScheduleError::PayloadTooLarge(_))));
+  // 1 operator + 0 stops + 1 route + 3 route_stops + 3 departures = 8 rows.
+  assert!(matches!(normalize_schedule(oversized, 7), Err(ScheduleError::PayloadTooLarge(_))));
   Ok(())
 }
 
 #[test]
 fn builds_multi_row_insert_sql_and_deterministic_version_hash() {
-  assert_eq!(multi_row_insert_sql("trips", &["route_id", "service_id", "trip_id"], 2), "INSERT OR REPLACE INTO trips (route_id, service_id, trip_id) VALUES (?1, ?2, ?3), (?4, ?5, ?6)");
+  assert_eq!(
+    multi_row_insert_sql("routes", &["operator_id", "route_id", "route_long_name"], 2),
+    "INSERT OR REPLACE INTO routes (operator_id, route_id, route_long_name) VALUES (?1, ?2, ?3), (?4, ?5, ?6)"
+  );
+  let stop_upsert = multi_row_upsert_stops_sql(&["stop_id", "stop_name", "stop_lat", "stop_lon", "terminal_name", "platform", "notes"], 1);
+  assert!(stop_upsert.contains("ON CONFLICT(stop_id) DO UPDATE SET") && stop_upsert.contains("COALESCE(excluded.terminal_name, stops.terminal_name)"));
   assert_eq!(fnv1a_hex(b"hello"), fnv1a_hex(b"hello"));
   assert_ne!(fnv1a_hex(b"hello"), fnv1a_hex(b"world"));
   assert_eq!(fnv1a_hex(b"hello").len(), 16);

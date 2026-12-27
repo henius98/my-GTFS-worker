@@ -158,6 +158,13 @@ pub fn json_response_from_js(value: &JsValue) -> Result<Response> {
   Ok(Response::builder().with_header("Content-Type", "application/json")?.fixed(body.into_bytes()))
 }
 
+pub(crate) fn opt_str_js(value: Option<&str>) -> JsValue {
+  match value {
+    Some(text) => JsValue::from_str(text),
+    None => JsValue::NULL,
+  }
+}
+
 #[cfg(test)]
 #[path = "../../test/unit/worker/database.rs"]
 mod tests;

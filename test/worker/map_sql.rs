@@ -238,3 +238,75 @@ fn map_queries_filter_by_date_with_calendar_and_calendar_dates_exceptions() -> C
   assert!(oob_shapes.is_empty());
   Ok(())
 }
+
+#[test]
+fn timetable_map_queries_isolate_operators_sharing_route_id_and_filter_by_date() -> CheckResult {
+  let db = Connection::open_in_memory()?;
+  db.execute_batch(&fs::read_to_string(root().join("migrations/intercity-bus/0_gtfs_schema.sql"))?)?;
+  db.execute_batch(
+    "INSERT INTO operators (operator_id, operator_name) VALUES
+       ('cpo', 'Central Pahang Omnibus'),
+       ('trans', 'Transnasional');
+     INSERT INTO stops (stop_id, stop_name, stop_lat, stop_lon) VALUES
+       ('bentong', 'Bentong', 3.522, 101.908),
+       ('pekeliling', 'Pekeliling', 3.172, 101.698);
+     INSERT INTO routes (operator_id, route_id, route_long_name, origin_stop_id, destination_stop_id, duration_mins) VALUES
+       ('cpo', 'bentong-kl', 'Bentong -> Pekeliling', 'bentong', 'pekeliling', 75),
+       ('trans', 'bentong-kl', 'Bentong -> KL (Express)', 'bentong', 'pekeliling', 65);
+     INSERT INTO route_stops (operator_id, route_id, stop_sequence, stop_id, offset_mins) VALUES
+       ('cpo', 'bentong-kl', 1, 'bentong', 0),
+       ('cpo', 'bentong-kl', 2, 'pekeliling', 75),
+       ('trans', 'bentong-kl', 1, 'bentong', 0),
+       ('trans', 'bentong-kl', 2, 'pekeliling', 65);
+     INSERT INTO departures (operator_id, route_id, departure_id, departure_time, arrival_time, duration_mins, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date) VALUES
+       ('cpo', 'bentong-kl', 'cpo-1', '06:00:00', NULL, 75, 1, 1, 1, 1, 1, 1, 1, 20260815, 20991231),
+       ('trans', 'bentong-kl', 'trans-1', '09:00:00', '10:05:00', 65, 0, 0, 0, 0, 1, 1, 1, 20260815, 20991231);",
+  )?;
+
+  let unfiltered_routes_sql = map_sql("timetable_routes.sql")?.replace("__WEEKDAY__", "monday").replace("__DATE__", "20260921").replace("__FILTER_CLAUSE__", "");
+  let all_monday: Vec<(String, String, i64)> = db.prepare(&unfiltered_routes_sql)?.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(6)?)))?.collect::<Result<_, _>>()?;
+  assert_eq!(all_monday, vec![("cpo".into(), "bentong-kl".into(), 1), ("trans".into(), "bentong-kl".into(), 0)]);
+
+  let filtered_routes_sql = map_sql("timetable_routes.sql")?
+    .replace("__WEEKDAY__", "monday")
+    .replace("__DATE__", "20260921")
+    .replace("__FILTER_CLAUSE__", "WHERE routes.operator_id = ?1 AND routes.route_id IN (SELECT value FROM json_each(?2))");
+  let routes_plan = explain_plan(&db, &filtered_routes_sql, &[&"cpo", &r#"["bentong-kl"]"#])?;
+  assert!(routes_plan.iter().any(|step| step.contains("SEARCH routes USING PRIMARY KEY (operator_id=?")), "{routes_plan:?}");
+  let cpo_only: Vec<(String, String, i64)> =
+    db.prepare(&filtered_routes_sql)?.query_map(params!["cpo", r#"["bentong-kl"]"#], |row| Ok((row.get(0)?, row.get(1)?, row.get(6)?)))?.collect::<Result<_, _>>()?;
+  assert_eq!(cpo_only, vec![("cpo".into(), "bentong-kl".into(), 1)]);
+
+  let filtered_stops_sql = map_sql("timetable_route_stops.sql")?.replace("__FILTER_CLAUSE__", "WHERE route_stops.operator_id = ?1 AND route_stops.route_id IN (SELECT value FROM json_each(?2))");
+  let stops_plan = explain_plan(&db, &filtered_stops_sql, &[&"cpo", &r#"["bentong-kl"]"#])?;
+  assert!(stops_plan.iter().any(|step| step.contains("SEARCH route_stops USING PRIMARY KEY (operator_id=?")), "{stops_plan:?}");
+
+  // Missing endpoint stop row in `stops` must remain in `timetable_route_stops.sql` (LEFT JOIN) so min_seq/max_seq do not shift onto intermediate stops.
+  db.execute("INSERT INTO route_stops (operator_id, route_id, stop_sequence, stop_id, offset_mins) VALUES ('cpo', 'bentong-kl', 3, 'unlisted-end', 95)", [])?;
+  let seqs: Vec<(i64, String, Option<f64>)> =
+    db.prepare(&filtered_stops_sql)?.query_map(params!["cpo", r#"["bentong-kl"]"#], |row| Ok((row.get(2)?, row.get(3)?, row.get(6)?)))?.collect::<Result<_, _>>()?;
+  assert_eq!(seqs, vec![(1, "bentong".into(), Some(3.522)), (2, "pekeliling".into(), Some(3.172)), (3, "unlisted-end".into(), None)]);
+
+  // Missing endpoint stop row in `stops` must remain in `timetable_route_stops.sql` (LEFT JOIN) so min_seq/max_seq do not shift onto intermediate stops.
+  db.execute("INSERT INTO route_stops (operator_id, route_id, stop_sequence, stop_id, offset_mins) VALUES ('cpo', 'bentong-kl', 3, 'unlisted-end', 95)", [])?;
+  let seqs: Vec<(i64, String, Option<f64>)> = db
+    .prepare(&filtered_stops_sql)?
+    .query_map(params!["cpo", r#"["bentong-kl"]"#], |row| Ok((row.get(2)?, row.get(3)?, row.get(6)?)))?
+    .collect::<Result<_, _>>()?;
+  assert_eq!(seqs, vec![(1, "bentong".into(), Some(3.522)), (2, "pekeliling".into(), Some(3.172)), (3, "unlisted-end".into(), None)]);
+
+  let filtered_deps_sql = map_sql("timetable_departures.sql")?
+    .replace("__WEEKDAY__", "friday")
+    .replace("__DATE__", "20260925")
+    .replace("__AND_FILTER_CLAUSE__", "  AND departures.operator_id = ?1 AND departures.route_id IN (SELECT value FROM json_each(?2))");
+  let deps_plan = explain_plan(&db, &filtered_deps_sql, &[&"cpo", &r#"["bentong-kl"]"#])?;
+  assert!(deps_plan.iter().any(|step| step.contains("SEARCH departures USING PRIMARY KEY (operator_id=?")), "{deps_plan:?}");
+
+  let route_only_deps_sql = map_sql("timetable_departures.sql")?
+    .replace("__WEEKDAY__", "friday")
+    .replace("__DATE__", "20260925")
+    .replace("__AND_FILTER_CLAUSE__", "  AND departures.route_id IN (SELECT value FROM json_each(?1))");
+  let fri_deps: Vec<(String, String)> = db.prepare(&route_only_deps_sql)?.query_map(params![r#"["bentong-kl"]"#], |row| Ok((row.get(0)?, row.get(2)?)))?.collect::<Result<_, _>>()?;
+  assert_eq!(fri_deps, vec![("cpo".into(), "cpo-1".into()), ("trans".into(), "trans-1".into())]);
+  Ok(())
+}

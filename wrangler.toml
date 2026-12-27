@@ -74,8 +74,8 @@ binding = "DB_RAPID_BUS_PENANG"
 database_id = "e1f9a85f-152f-41c3-a5d9-08a54509e915"
 migrations_dir = "migrations/rapid-bus-penang"
 
-# ── central-pahang-omnibus ─────────────────────────────────────────────────────────────
+# ── intercity-bus ─────────────────────────────────────────────────────────────
 [[d1_databases]]
-binding = "DB_CENTRAL_PAHANG_OMNIBUS"
-database_id = "e6f4900e-4f50-49d9-9d3a-9b0e26270cbc"
-migrations_dir = "migrations/central-pahang-omnibus"
+binding = "DB_INTERCITY_BUS"
+database_id = ""
+migrations_dir = "migrations/intercity-bus"

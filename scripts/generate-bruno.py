@@ -176,21 +176,34 @@ headers {{
 
 body:json {{
   {{
+    "operator": {{
+      "id": "central-pahang-omnibus",
+      "name": "Central Pahang Omnibus",
+      "notes": "Stage & intercity bus services between Bentong and Pekeliling"
+    }},
     "effective_date": "2026-08-15",
+    "currency": "MYR",
     "stops": [
-      {{ "id": "bentong", "name": "Bentong", "lat": 3.522, "lon": 101.908 }},
-      {{ "id": "pekeliling", "name": "Pekeliling", "lat": 3.172, "lon": 101.698 }}
+      {{ "id": "bentong", "name": "Bentong", "lat": 3.522, "lon": 101.908, "terminal_name": "Bentong Bus Terminal" }},
+      {{ "id": "pekeliling", "name": "Pekeliling", "lat": 3.172, "lon": 101.698, "terminal_name": "Pekeliling Bus Terminal" }}
     ],
     "routes": [
       {{
         "id": "bentong-pekeliling",
         "name": "Bentong -> Pekeliling",
-        "stops": ["bentong", "pekeliling"],
+        "duration_mins": 75,
+        "fare": 10.0,
+        "stops": [
+          {{ "stop_id": "bentong", "offset_mins": 0, "fare_from_origin": 0.0 }},
+          {{ "stop_id": "pekeliling", "offset_mins": 75, "fare_from_origin": 10.0 }}
+        ],
         "departures": ["6.00AM", "7.00AM", "8.00AM", "9.10AM", "10.10AM", "11.10AM", "1.00PM", "2.00PM", "3.00PM", "4.10PM", "5.10PM", "6.10PM"]
       }},
       {{
         "id": "pekeliling-bentong",
         "name": "Pekeliling -> Bentong",
+        "duration_mins": 75,
+        "fare": 10.0,
         "stops": ["pekeliling", "bentong"],
         "departures": ["7.30AM", "8.30AM", "9.30AM", "10.40AM", "11.40AM", "12.40PM", "2.30PM", "3.30PM", "4.30PM", "5.40PM", "6.40PM", "7.30PM"]
       }}
@@ -201,7 +214,7 @@ body:json {{
 docs {{
   {MARKER}
   Regenerate with: python3 scripts/generate-bruno.py
-  Atomically replaces the manual provider timetable in D1.
+  Atomically replaces one operator's timetable in D1 while preserving other operators and shared stops.
   Requires WORKER_ADMIN_KEY via Authorization: Bearer or X-Admin-Key.
 }}
 """,

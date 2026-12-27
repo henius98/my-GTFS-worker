@@ -484,10 +484,10 @@ def build_openapi_spec() -> dict[str, Any]:
         "put": {
           "tags": ["Schedule"],
           "operationId": "replaceProviderSchedule",
-          "summary": "Replace a manual provider's timetable",
+          "summary": "Replace one operator's timetable in a manual provider",
           "description": (
-            "Atomically replaces the GTFS tables (`routes`, `stops`, `calendar`, `trips`, `stop_times`) and "
-            "updates `0_import_progress` and `0_dataset_versions` for a `[[manual_providers]]` provider in one D1 batch.\n\n"
+            "Atomically replaces one operator's `routes`, `route_stops`, and `departures` while upserting `operators`, "
+            "shared `stops`, per-operator `0_import_progress` (`<operator_id>.json`), and `0_dataset_versions` for a `[[manual_providers]]` provider in one D1 batch.\n\n"
             f"Enforces `WORKER_SCHEDULE_MAX_BYTES` (`{schedule_max_bytes}` bytes) and `WORKER_SCHEDULE_MAX_ROWS` (`{schedule_max_rows}` expanded rows). "
             "Requires `WORKER_ADMIN_KEY` via `Authorization: Bearer <key>` or `X-Admin-Key: <key>`."
           ),
@@ -900,6 +900,14 @@ def build_openapi_spec() -> dict[str, Any]:
           ),
           "parameters": [
             {
+              "name": "operator_id",
+              "in": "query",
+              "required": False,
+              "description": "Optional operator identifier filter (supported only for normalized timetable providers such as `intercity-bus`).",
+              "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+              "example": "central-pahang-omnibus",
+            },
+            {
               "name": "route_id",
               "in": "query",
               "required": False,
@@ -999,7 +1007,7 @@ def build_openapi_spec() -> dict[str, Any]:
             "type": "string",
             **({"enum": manual_providers} if manual_providers else {}),
           },
-          "example": manual_providers[0] if manual_providers else "central-pahang-omnibus",
+          "example": manual_providers[0] if manual_providers else "intercity-bus",
         },
         "BusynessProvider": {
           "name": "provider",
@@ -1280,6 +1288,7 @@ def build_openapi_spec() -> dict[str, Any]:
           "additionalProperties": False,
           "properties": {
             "kind": {"type": "string", "const": "route"},
+            "operator_id": {"type": "string", "description": "Operator identifier (present for multi-operator timetable providers such as `intercity-bus`)."},
             "route_id": {"type": "string"},
             "geometry_source": {"type": "string", "const": "stop_sequence"},
             "route_short_name": {"type": ["string", "null"]},
@@ -1299,6 +1308,7 @@ def build_openapi_spec() -> dict[str, Any]:
           "additionalProperties": False,
           "properties": {
             "kind": {"type": "string", "const": "stop"},
+            "operator_id": {"type": "string", "description": "Operator identifier (present for multi-operator timetable providers such as `intercity-bus`)."},
             "route_id": {"type": "string"},
             "stop_id": {"type": "string"},
             "stop_name": {"type": ["string", "null"]},
@@ -1354,15 +1364,61 @@ def build_openapi_spec() -> dict[str, Any]:
             {"$ref": "#/components/schemas/StopFeature"},
           ]
         },
+        "ScheduleOperatorInput": {
+          "type": "object",
+          "required": ["id", "name"],
+          "additionalProperties": False,
+          "properties": {
+            "id": {"type": "string", "minLength": 1, "maxLength": 256},
+            "name": {"type": "string", "minLength": 1},
+            "website": {"type": ["string", "null"]},
+            "phone": {"type": ["string", "null"]},
+            "notes": {"type": ["string", "null"]},
+          },
+        },
         "ScheduleStopInput": {
           "type": "object",
           "required": ["id", "name"],
           "additionalProperties": False,
           "properties": {
             "id": {"type": "string", "minLength": 1, "maxLength": 256},
-            "name": {"type": "string"},
+            "name": {"type": "string", "minLength": 1},
             "lat": {"type": ["number", "null"]},
             "lon": {"type": ["number", "null"]},
+            "terminal_name": {"type": ["string", "null"]},
+            "platform": {"type": ["string", "null"]},
+            "notes": {"type": ["string", "null"]},
+          },
+        },
+        "ScheduleRouteStopDetail": {
+          "type": "object",
+          "required": ["stop_id"],
+          "additionalProperties": False,
+          "properties": {
+            "stop_id": {"type": "string", "minLength": 1, "maxLength": 256},
+            "offset_mins": {"type": ["integer", "null"], "minimum": 0},
+            "fare_from_origin": {"type": ["number", "null"], "minimum": 0},
+            "platform": {"type": ["string", "null"]},
+            "notes": {"type": ["string", "null"]},
+          },
+        },
+        "ScheduleDepartureDetail": {
+          "type": "object",
+          "required": ["time"],
+          "additionalProperties": False,
+          "properties": {
+            "id": {"type": ["string", "null"], "minLength": 1, "maxLength": 256},
+            "time": {"type": "string", "description": "Departure time in 24-hour (`HH:MM`, `HH:MM:SS`, including `>=24:00`) or 12-hour AM/PM (`6.00AM`, `1:00 PM`) format."},
+            "arrival_time": {"type": ["string", "null"], "description": "Optional arrival time in 24-hour or 12-hour AM/PM format."},
+            "duration_mins": {"type": ["integer", "null"], "minimum": 0},
+            "days": {"type": ["array", "null"], "items": {"type": "string"}},
+            "effective_date": {"type": ["string", "null"]},
+            "end_date": {"type": ["string", "null"]},
+            "fare": {"type": ["number", "null"], "minimum": 0},
+            "currency": {"type": ["string", "null"]},
+            "bus_type": {"type": ["string", "null"]},
+            "platform": {"type": ["string", "null"]},
+            "notes": {"type": ["string", "null"]},
           },
         },
         "ScheduleRouteInput": {
@@ -1371,54 +1427,79 @@ def build_openapi_spec() -> dict[str, Any]:
           "additionalProperties": False,
           "properties": {
             "id": {"type": "string", "minLength": 1, "maxLength": 256},
-            "name": {"type": "string"},
+            "name": {"type": "string", "minLength": 1},
             "short_name": {"type": ["string", "null"]},
+            "origin_stop_id": {"type": ["string", "null"], "minLength": 1, "maxLength": 256},
+            "destination_stop_id": {"type": ["string", "null"], "minLength": 1, "maxLength": 256},
             "color": {"type": ["string", "null"], "description": "Optional hex color (leading `#` is stripped)."},
+            "duration_mins": {"type": ["integer", "null"], "minimum": 0},
+            "fare": {"type": ["number", "null"], "minimum": 0},
+            "currency": {"type": ["string", "null"]},
+            "bus_type": {"type": ["string", "null"]},
+            "platform": {"type": ["string", "null"]},
+            "notes": {"type": ["string", "null"]},
+            "effective_date": {"type": ["string", "null"]},
+            "end_date": {"type": ["string", "null"]},
+            "days": {"type": ["array", "null"], "items": {"type": "string"}},
             "stops": {
               "type": "array",
-              "items": {"type": "string", "minLength": 1, "maxLength": 256},
-              "description": "Ordered stop IDs along this route direction.",
+              "items": {
+                "oneOf": [
+                  {"type": "string", "minLength": 1, "maxLength": 256},
+                  {"$ref": "#/components/schemas/ScheduleRouteStopDetail"},
+                ]
+              },
+              "description": "Ordered stop IDs or stop detail objects along this route direction.",
             },
             "departures": {
               "type": "array",
-              "items": {"type": "string"},
-              "description": "Departure times in 24-hour (`HH:MM`, `HH:MM:SS`, including `>=24:00`) or 12-hour AM/PM (`6.00AM`, `1:00 PM`) format.",
+              "items": {
+                "oneOf": [
+                  {"type": "string"},
+                  {"$ref": "#/components/schemas/ScheduleDepartureDetail"},
+                ]
+              },
+              "description": "Departure times (shorthand strings) or detailed departure objects.",
             },
           },
         },
         "ScheduleUploadRequest": {
           "type": "object",
+          "required": ["operator"],
           "additionalProperties": False,
           "properties": {
-            "effective_date": {"type": ["string", "null"], "description": "Optional start date (`YYYY-MM-DD` or `YYYYMMDD`, default `19700101`)."},
-            "end_date": {"type": ["string", "null"], "description": "Optional end date (`YYYY-MM-DD` or `YYYYMMDD`, default `20991231`)."},
+            "operator": {"$ref": "#/components/schemas/ScheduleOperatorInput"},
+            "effective_date": {"type": ["string", "null"], "description": "Optional default start date (`YYYY-MM-DD` or `YYYYMMDD`, default `19700101`)."},
+            "end_date": {"type": ["string", "null"], "description": "Optional default end date (`YYYY-MM-DD` or `YYYYMMDD`, default `20991231`)."},
             "days": {
               "type": ["array", "null"],
               "items": {"type": "string"},
-              "description": "Optional active weekdays (`mon`..`sun` or full names; defaults to all 7 days).",
+              "description": "Optional default active weekdays (`mon`..`sun` or full names; defaults to all 7 days).",
             },
+            "currency": {"type": ["string", "null"], "description": "Optional default currency code (defaults to `MYR` when a fare is present)."},
             "stops": {"type": "array", "items": {"$ref": "#/components/schemas/ScheduleStopInput"}},
             "routes": {"type": "array", "items": {"$ref": "#/components/schemas/ScheduleRouteInput"}},
           },
         },
         "ScheduleUploadCounts": {
           "type": "object",
-          "required": ["routes", "stops", "calendar", "trips", "stop_times"],
+          "required": ["operators", "stops", "routes", "route_stops", "departures"],
           "additionalProperties": False,
           "properties": {
-            "routes": {"type": "integer", "minimum": 0},
+            "operators": {"type": "integer", "minimum": 1},
             "stops": {"type": "integer", "minimum": 0},
-            "calendar": {"type": "integer", "minimum": 1},
-            "trips": {"type": "integer", "minimum": 0},
-            "stop_times": {"type": "integer", "minimum": 0},
+            "routes": {"type": "integer", "minimum": 0},
+            "route_stops": {"type": "integer", "minimum": 0},
+            "departures": {"type": "integer", "minimum": 0},
           },
         },
         "ScheduleUploadResponse": {
           "type": "object",
-          "required": ["provider", "version", "counts"],
+          "required": ["provider", "operator_id", "version", "counts"],
           "additionalProperties": False,
           "properties": {
             "provider": {"type": "string"},
+            "operator_id": {"type": "string"},
             "version": {"type": "string", "description": "Deterministic 64-bit FNV-1a hex hash of the uploaded payload."},
             "counts": {"$ref": "#/components/schemas/ScheduleUploadCounts"},
           },
