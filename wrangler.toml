@@ -77,5 +77,5 @@ migrations_dir = "migrations/rapid-bus-penang"
 # ── intercity-bus ─────────────────────────────────────────────────────────────
 [[d1_databases]]
 binding = "DB_INTERCITY_BUS"
-database_id = "78b606a0-b1aa-4e48-9bc5-a8e364b28289"
+database_id = "7374ab28-17a9-460f-8a33-8faa2bb5a57c"
 migrations_dir = "migrations/intercity-bus"
