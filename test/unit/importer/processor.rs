@@ -6,10 +6,14 @@ use crate::feed::{
 };
 use std::time::Duration;
 
+fn test_rotator(client: D1Client, providers_path: &str, threshold_bytes: u64, max_databases: usize) -> DatabaseRotator {
+  DatabaseRotator::new(client, providers_path, Arc::new(tokio::sync::Mutex::new(())), threshold_bytes, max_databases)
+}
+
 fn test_runtime_config() -> RuntimeConfig {
   RuntimeConfig {
     csv_concurrency_limit: 1,
-    d1_global_concurrency_limit: 2,
+    d1_account_concurrency_limit: 2,
     d1_database_concurrency_limit: 1,
     d1_max_databases: 10,
     query_statement_batch_size: 10,
@@ -35,6 +39,7 @@ fn test_runtime_config() -> RuntimeConfig {
 fn test_provider(name: &str, database_id: &str) -> ProviderConfig {
   ProviderConfig {
     name: name.to_owned(),
+    account: "1".to_owned(),
     is_active: true,
     static_url: "https://example.invalid/".to_owned(),
     static_provider: name.to_owned(),
@@ -270,7 +275,7 @@ async fn prepare_provider_skips_on_304_when_complete_and_refetches_when_incomple
   transport1.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "ETag": "\"v1\"" })])]);
   transport1.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "FileName": "stops.txt", "CRC": stops_crc, "LastProcessedLine": 1, "LastProcessedByte": 27, "Status": 0 })])]);
   let client1 = D1Client::with_in_memory(transport1.clone(), 100, 100);
-  let rotator1 = DatabaseRotator::new(client1.clone(), "unused.toml", 1_000, 10);
+  let rotator1 = test_rotator(client1.clone(), "unused.toml", 1_000, 10);
   let fetcher1 = InMemoryFeedFetcher::new();
   fetcher1.push_not_modified();
   let store1 = FeedStore::new(fetcher1.clone(), Arc::new(TempFeedStorage::new(1024)), 1024, 1024, 256);
@@ -284,7 +289,7 @@ async fn prepare_provider_skips_on_304_when_complete_and_refetches_when_incomple
   transport2.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "ETag": "\"v1\"" })])]);
   transport2.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "FileName": "stops.txt", "CRC": stops_crc, "LastProcessedLine": 0, "LastProcessedByte": 0, "Status": 1 })])]);
   let client2 = D1Client::with_in_memory(transport2.clone(), 100, 100);
-  let rotator2 = DatabaseRotator::new(client2.clone(), "unused.toml", 1_000, 10);
+  let rotator2 = test_rotator(client2.clone(), "unused.toml", 1_000, 10);
   let fetcher2 = InMemoryFeedFetcher::new();
   fetcher2.push_not_modified();
   fetcher2.push_stream("\"v1\"", Some(u64::try_from(archive.len())?), vec![archive]);
@@ -318,7 +323,7 @@ async fn prepare_provider_creates_staging_cleans_orphans_and_reuses_staged_files
     serde_json::json!({ "FileName": "trips.txt", "CRC": "old-crc", "LastProcessedLine": 5, "LastProcessedByte": 100, "Status": 1 }),
   ])]); // get_files_progress
   let client = D1Client::with_in_memory(transport.clone(), 100, 100);
-  let rotator = DatabaseRotator::new(client.clone(), "unused.toml", 1_000, 10);
+  let rotator = test_rotator(client.clone(), "unused.toml", 1_000, 10);
   let fetcher = InMemoryFeedFetcher::new();
   fetcher.push_stream("etag-new", Some(u64::try_from(archive.len())?), vec![archive.clone()]);
   let feed_store = FeedStore::new(fetcher, Arc::new(TempFeedStorage::new(1024 * 1024)), 1024 * 1024, 1024 * 1024, 256);
@@ -345,7 +350,7 @@ async fn prepare_provider_creates_staging_cleans_orphans_and_reuses_staged_files
   ])]);
   transport2.push_query_response(vec![ok_write_result(1)]); // set_dataset_version
   let client2 = D1Client::with_in_memory(transport2.clone(), 100, 100);
-  let rotator2 = DatabaseRotator::new(client2.clone(), "unused.toml", 1_000, 10);
+  let rotator2 = test_rotator(client2.clone(), "unused.toml", 1_000, 10);
   let fetcher2 = InMemoryFeedFetcher::new();
   fetcher2.push_stream("etag-2", Some(u64::try_from(archive.len())?), vec![archive]);
   let feed_store2 = FeedStore::new(fetcher2, Arc::new(TempFeedStorage::new(1024 * 1024)), 1024 * 1024, 1024 * 1024, 256);
@@ -509,7 +514,7 @@ async fn per_database_concurrency_limit_caps_in_flight_batches_below_global_limi
   let client = D1Client::with_transport(transport.clone(), 8, 1_000, 1_000, 1, Duration::from_secs(1), Arc::new(SystemClock));
   let runtime = Arc::new(RuntimeConfig {
     csv_concurrency_limit: 4,
-    d1_global_concurrency_limit: 8,
+    d1_account_concurrency_limit: 8,
     d1_database_concurrency_limit: 2,
     query_statement_batch_size: 1,
     d1_statements_per_request: 1,
@@ -553,7 +558,7 @@ async fn prepare_provider_normalizes_rapid_rail_kl_feed_before_crc_discovery() -
   transport.push_query_response(vec![ok_write_result(1), ok_write_result(1), ok_write_result(1)]); // prepare_staging
 
   let client = D1Client::with_in_memory(transport.clone(), 100, 100);
-  let rotator = DatabaseRotator::new(client.clone(), "providers.toml", 1024 * 1024, 10);
+  let rotator = test_rotator(client.clone(), "providers.toml", 1024 * 1024, 10);
   let fetcher = InMemoryFeedFetcher::new();
   fetcher.push_stream("\"etag-rrkl\"", Some(raw_zip_len), vec![raw_zip]);
   // Tight cap: fits one ZIP at a time, not both raw and normalized simultaneously.
@@ -592,7 +597,7 @@ async fn prepare_provider_normalizes_rapid_rail_kl_feed_before_crc_discovery() -
     "Status": 0
   })])]);
   let client2 = D1Client::with_in_memory(transport2, 100, 100);
-  let rotator2 = DatabaseRotator::new(client2.clone(), "providers.toml", 1024 * 1024, 10);
+  let rotator2 = test_rotator(client2.clone(), "providers.toml", 1024 * 1024, 10);
   let fetcher2 = InMemoryFeedFetcher::new();
   fetcher2.push_not_modified();
   let feed_store2 = FeedStore::new(fetcher2.clone(), Arc::new(TempFeedStorage::new(1024 * 1024)), 1024 * 1024, 1024 * 1024, 64);

@@ -3,7 +3,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use gtfs_checks::{CheckResult, root};
 use importer::budget::{Clock, FixedClock, LEDGER_WRITE_RESERVE, METADATA_WRITE_RESERVE};
-use importer::config::{ProviderConfig, ProvidersToml, RuntimeConfig};
+use importer::config::{AccountConfig, ProviderConfig, ProvidersToml, RuntimeConfig};
 use importer::d1::{
   BoxFuture, Checkpoint, D1AttemptError, D1Client, D1DatabaseInfo, D1Error, D1Meta, D1Query, D1Result, D1Transport, FileImportStatus, FileProgressUpdate, StagedTableSwap, StagingTableSetup,
 };
@@ -412,7 +412,7 @@ fn build_zip(entries: &[(&str, &[u8])]) -> CheckResult<Vec<u8>> {
 fn sqlite_test_runtime(max_rows_per_workflow: u64) -> Arc<RuntimeConfig> {
   Arc::new(RuntimeConfig {
     csv_concurrency_limit: 2,
-    d1_global_concurrency_limit: 4,
+    d1_account_concurrency_limit: 4,
     d1_database_concurrency_limit: 1,
     d1_max_databases: 10,
     query_statement_batch_size: 2,
@@ -437,15 +437,17 @@ fn sqlite_test_runtime(max_rows_per_workflow: u64) -> Arc<RuntimeConfig> {
 
 fn ktmb_providers() -> ProvidersToml {
   ProvidersToml {
-    budget_provider: "ktmb".to_owned(),
+    accounts: vec![AccountConfig { name: "1".to_owned(), budget_provider: Some("ktmb".to_owned()), daily_write_limit: None, max_databases: None, worker_url: None }],
     providers: vec![ProviderConfig {
       name: "ktmb".to_owned(),
+      account: "1".to_owned(),
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
       ridership_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
+    manual_providers: Vec::new(),
   }
 }
 

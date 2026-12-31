@@ -12,8 +12,20 @@ impl Drop for TempFile {
   }
 }
 
+fn test_rotator(client: D1Client, providers_path: impl Into<PathBuf>, threshold_bytes: u64, max_databases: usize) -> DatabaseRotator {
+  DatabaseRotator::new(client, providers_path, Arc::new(tokio::sync::Mutex::new(())), threshold_bytes, max_databases)
+}
+
 fn test_provider(name: &str, database_id: &str) -> ProviderConfig {
-  ProviderConfig { name: name.to_owned(), is_active: true, static_url: String::new(), static_provider: String::new(), ridership_url: None, database_id: database_id.to_owned() }
+  ProviderConfig {
+    name: name.to_owned(),
+    account: "1".to_owned(),
+    is_active: true,
+    static_url: String::new(),
+    static_provider: String::new(),
+    ridership_url: None,
+    database_id: database_id.to_owned(),
+  }
 }
 
 fn ok_rows_result(results: Vec<serde_json::Value>) -> D1Result {
@@ -24,7 +36,7 @@ fn ok_rows_result(results: Vec<serde_json::Value>) -> D1Result {
 async fn rotate_if_needed_enforces_guards_and_cleans_up_failed_setup() -> Result<(), Box<dyn std::error::Error>> {
   let transport = InMemoryTransport::new();
   let client = D1Client::with_in_memory(transport.clone(), 100, 100);
-  let rotator = DatabaseRotator::new(client.clone(), "unused.toml", 100, 10);
+  let rotator = test_rotator(client.clone(), "unused.toml", 100, 10);
 
   transport.set_database_info(D1DatabaseInfo { name: "gtfs-ktmb".to_owned(), file_size: 50 }, 1);
   let mut provider = test_provider("ktmb", "db-ktmb");
@@ -35,7 +47,7 @@ async fn rotate_if_needed_enforces_guards_and_cleans_up_failed_setup() -> Result
   let mut budget_client = client.clone();
   transport.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "Granted": 5_000 })])]);
   assert!(budget_client.acquire_daily_budget("db-ktmb", 5_000, 100_000).await?);
-  let budget_rotator = DatabaseRotator::new(budget_client, "unused.toml", 100, 10);
+  let budget_rotator = test_rotator(budget_client, "unused.toml", 100, 10);
   transport.set_database_info(D1DatabaseInfo { name: "gtfs-ktmb".to_owned(), file_size: 200 }, 1);
   let Err(err) = budget_rotator.rotate_if_needed(&mut provider).await else {
     return Err("budget database must refuse automatic rotation".into());
@@ -60,7 +72,7 @@ async fn rotate_if_needed_enforces_guards_and_cleans_up_failed_setup() -> Result
   fail_transport.set_database_info(D1DatabaseInfo { name: "gtfs-ktmb".to_owned(), file_size: 200 }, 1);
   fail_transport.push_outcome(Err(D1Error::ApiError("injected schema setup failure".to_owned()).into()));
   let fail_client = D1Client::with_in_memory(fail_transport.clone(), 100, 1_000);
-  let fail_rotator = DatabaseRotator::new(fail_client, "unused.toml", 100, 10);
+  let fail_rotator = test_rotator(fail_client, "unused.toml", 100, 10);
   let mut failing_provider = test_provider("ktmb", "db-rot");
   assert!(fail_rotator.rotate_if_needed(&mut failing_provider).await.is_err());
   assert_eq!(failing_provider.database_id, "db-rot");
@@ -74,17 +86,20 @@ async fn rotate_if_needed_enforces_guards_and_cleans_up_failed_setup() -> Result
   let _cleanup = TempFile(path.clone());
   std::fs::write(
     &path,
-    r#"budget_provider = "ktmb"
+    r#"[[accounts]]
+name = "1"
+budget_provider = "ktmb"
 
 [[providers]]
 name = "ktmb"
+account = "1"
 is_active = true
 static_url = "https://example.invalid/"
 static_provider = "ktmb"
 database_id = "db-old"
 "#,
   )?;
-  let happy_rotator = DatabaseRotator::new(happy_client, &path, 100, 10);
+  let happy_rotator = test_rotator(happy_client, &path, 100, 10);
   let mut happy_provider = test_provider("ktmb", "db-old");
   happy_rotator.rotate_if_needed(&mut happy_provider).await?;
   assert_eq!(happy_provider.database_id, "in-memory-uuid-1");
@@ -101,10 +116,11 @@ database_id = "db-old"
   assert!(updated.contains("database_id = \"in-memory-uuid-1\""));
   assert!(updated.contains("[[retired_databases]]"));
   assert!(updated.contains("provider = \"ktmb\""));
+  assert!(updated.contains("account = \"1\""));
   assert!(updated.contains("name = \"gtfs-ktmb-old\""));
   assert!(updated.contains("database_id = \"db-old\""));
   let reloaded = load_config(&path)?;
-  assert_eq!(reloaded.budget_database()?.database_id, "in-memory-uuid-1");
+  assert_eq!(reloaded.budget_database("1")?.database_id, "in-memory-uuid-1");
   Ok(())
 }
 
@@ -126,10 +142,13 @@ async fn rotate_if_needed_preserves_route_time_adjustments() -> Result<(), Box<d
   let _cleanup = TempFile(path.clone());
   std::fs::write(
     &path,
-    r#"budget_provider = "ktmb"
+    r#"[[accounts]]
+name = "1"
+budget_provider = "rapid-rail-kl"
 
 [[providers]]
 name = "rapid-rail-kl"
+account = "1"
 is_active = true
 static_url = "https://example.invalid/"
 static_provider = "rapid-rail-kl"
@@ -137,7 +156,7 @@ database_id = "db-rail-old"
 "#,
   )?;
 
-  let rotator = DatabaseRotator::new(client, &path, 100, 10);
+  let rotator = test_rotator(client, &path, 100, 10);
   let mut provider = test_provider("rapid-rail-kl", "db-rail-old");
   rotator.rotate_if_needed(&mut provider).await?;
   assert_eq!(provider.database_id, "in-memory-uuid-1");
@@ -163,17 +182,20 @@ database_id = "db-rail-old"
   let _premig_cleanup = TempFile(premig_path.clone());
   std::fs::write(
     &premig_path,
-    r#"budget_provider = "ktmb"
+    r#"[[accounts]]
+name = "1"
+budget_provider = "rapid-rail-kl"
 
 [[providers]]
 name = "rapid-rail-kl"
+account = "1"
 is_active = true
 static_url = "https://example.invalid/"
 static_provider = "rapid-rail-kl"
 database_id = "db-rail-legacy"
 "#,
   )?;
-  let premig_rotator = DatabaseRotator::new(premig_client, &premig_path, 100, 10);
+  let premig_rotator = test_rotator(premig_client, &premig_path, 100, 10);
   let mut premig_provider = test_provider("rapid-rail-kl", "db-rail-legacy");
   premig_rotator.rotate_if_needed(&mut premig_provider).await?;
   assert_eq!(premig_provider.database_id, "in-memory-uuid-1");
@@ -185,7 +207,7 @@ database_id = "db-rail-legacy"
   bad_transport.set_database_info(D1DatabaseInfo { name: "gtfs-rapid-rail-kl-bad".to_owned(), file_size: 200 }, 1);
   bad_transport.push_query_response(vec![ok_rows_result(Vec::new()); base_count]);
   bad_transport.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "route_id": "KJ", "adjustment_secs": "not-an-int", "updated_at": "2026-12-26 12:00:00" })])]);
-  let bad_rotator = DatabaseRotator::new(bad_client, &path, 100, 10);
+  let bad_rotator = test_rotator(bad_client, &path, 100, 10);
   let mut bad_provider = test_provider("rapid-rail-kl", "db-rail-bad");
   assert!(bad_rotator.rotate_if_needed(&mut bad_provider).await.is_err());
   assert_eq!(bad_provider.database_id, "db-rail-bad");

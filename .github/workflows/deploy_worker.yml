@@ -19,6 +19,7 @@ on:
       - "scripts/deploy.sh"
       - "scripts/generate-wrangler.sh"
       - "scripts/schema_parser.rs"
+      - "scripts/with-cf-secrets.py"
   workflow_dispatch:
 
 env:
@@ -63,12 +64,11 @@ jobs:
 
       - name: Deploy Worker via scripts/deploy.sh
         env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SECRETS_JSON: ${{ toJson(secrets) }}
           D1_MAX_DATABASES: ${{ vars.D1_MAX_DATABASES }}
         run: |
           export PATH="$PWD/node_modules/.bin:$PATH"
-          bash ./scripts/deploy.sh
+          python3 scripts/with-cf-secrets.py -- bash ./scripts/deploy.sh
 
       - name: Commit Updated Provider Config
         if: always()

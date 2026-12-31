@@ -46,8 +46,7 @@ jobs:
 
       - name: Run Importer
         env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SECRETS_JSON: ${{ toJson(secrets) }}
           D1_CONCURRENCY_LIMIT: ${{ vars.D1_CONCURRENCY_LIMIT }}
           D1_DATABASE_CONCURRENCY_LIMIT: ${{ vars.D1_DATABASE_CONCURRENCY_LIMIT }}
           D1_MAX_DATABASES: ${{ vars.D1_MAX_DATABASES }}
@@ -68,7 +67,7 @@ jobs:
           D1_MAX_QUERY_RETRIES: ${{ vars.D1_MAX_QUERY_RETRIES }}
           D1_MAX_RETRY_DELAY_SECS: ${{ vars.D1_MAX_RETRY_DELAY_SECS }}
           WORKFLOW_MAX_DURATION_SECS: ${{ vars.WORKFLOW_MAX_DURATION_SECS }}
-        run: ./importer_bin
+        run: python3 scripts/with-cf-secrets.py -- ./importer_bin
 
       - name: Check for Database Rotation
         id: rotation
@@ -76,7 +75,26 @@ jobs:
         run: |
           if ! git diff --quiet providers.toml; then
             echo "Database rotation detected. Updating wrangler.toml and committing changes..."
+            ROTATED_ACCOUNTS=$(python3 - << 'EOF'
+          import subprocess, tomllib
+
+          before = tomllib.loads(subprocess.check_output(["git", "show", "HEAD:providers.toml"], text=True))
+          with open("providers.toml", "rb") as f:
+            after = tomllib.load(f)
+
+          before_ids = {p["name"]: p.get("database_id", "") for p in before.get("providers", []) + before.get("manual_providers", [])}
+          rotated = []
+          for p in after.get("providers", []) + after.get("manual_providers", []):
+            name = p.get("name", "")
+            if name and before_ids.get(name, "") != p.get("database_id", ""):
+              acc = p.get("account", "").strip()
+              if acc and acc not in rotated:
+                rotated.append(acc)
+          print(",".join(rotated))
+          EOF
+            )
             echo "rotated=true" >> "$GITHUB_OUTPUT"
+            echo "rotated_accounts=${ROTATED_ACCOUNTS}" >> "$GITHUB_OUTPUT"
             bash ./scripts/generate-wrangler.sh
             git config --global user.name "github-actions[bot]"
             git config --global user.email "github-actions[bot]@users.noreply.github.com"
@@ -85,6 +103,7 @@ jobs:
             git push
           else
             echo "rotated=false" >> "$GITHUB_OUTPUT"
+            echo "rotated_accounts=" >> "$GITHUB_OUTPUT"
             echo "No database rotation occurred."
           fi
 
@@ -110,12 +129,19 @@ jobs:
         if: always() && steps.rotation.outputs.rotated == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - name: Install Node Dependencies for Worker Redeploy
+        if: always() && steps.rotation.outputs.rotated == 'true'
+        run: pnpm install --frozen-lockfile
+
       - name: Redeploy Worker on Rotation
         if: always() && steps.rotation.outputs.rotated == 'true'
         env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SECRETS_JSON: ${{ toJson(secrets) }}
         run: |
-          echo "Deploying updated worker..."
-          pnpm install --frozen-lockfile
-          pnpm run deploy
+          echo "Deploying updated worker(s)..."
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          if [ -n "${{ steps.rotation.outputs.rotated_accounts }}" ]; then
+            python3 scripts/with-cf-secrets.py -- bash ./scripts/deploy.sh --deploy-only --account "${{ steps.rotation.outputs.rotated_accounts }}"
+          else
+            python3 scripts/with-cf-secrets.py -- bash ./scripts/deploy.sh --deploy-only
+          fi

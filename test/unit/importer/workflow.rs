@@ -1,14 +1,18 @@
 use super::*;
-use crate::config::ProviderConfig;
+use crate::config::{AccountConfig, ProviderConfig};
 use crate::d1::{D1DatabaseInfo, D1Meta, D1Result, tests::InMemoryTransport};
 use crate::error::ProcessorError;
 use crate::feed::tests::{InMemoryFeedFetcher, zip_bytes};
 use std::time::Duration;
 
+fn single_account(name: &str, budget_provider: &str) -> Vec<AccountConfig> {
+  vec![AccountConfig { name: name.to_owned(), budget_provider: Some(budget_provider.to_owned()), daily_write_limit: None, max_databases: None, worker_url: None }]
+}
+
 fn test_runtime(max_rows_per_workflow: u64) -> Arc<RuntimeConfig> {
   Arc::new(RuntimeConfig {
     csv_concurrency_limit: 2,
-    d1_global_concurrency_limit: 4,
+    d1_account_concurrency_limit: 4,
     d1_database_concurrency_limit: 1,
     d1_max_databases: 10,
     query_statement_batch_size: 10,
@@ -41,15 +45,17 @@ async fn run_import_defers_cleanly_when_daily_budget_is_unavailable() -> Result<
   transport.push_query_response(vec![ok_rows(Vec::new())]); // acquire_daily_budget returns 0 rows
   let client = D1Client::with_in_memory(transport.clone(), 5_000, 1_000);
   let providers = ProvidersToml {
-    budget_provider: "ktmb".to_owned(),
+    accounts: single_account("1", "ktmb"),
     providers: vec![ProviderConfig {
       name: "ktmb".to_owned(),
+      account: "1".to_owned(),
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
       ridership_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
+    manual_providers: Vec::new(),
   };
   let fetcher = InMemoryFeedFetcher::new();
   let summary = run_import(providers, test_runtime(100), client, fetcher.clone(), "unused.toml").await?;
@@ -74,10 +80,11 @@ async fn run_import_executes_active_provider_skips_inactive_and_releases_daily_b
   let fetcher = InMemoryFeedFetcher::new();
   fetcher.push_stream("etag-1", Some(u64::try_from(archive.len())?), vec![archive]);
   let providers = ProvidersToml {
-    budget_provider: "ktmb".to_owned(),
+    accounts: single_account("1", "ktmb"),
     providers: vec![
       ProviderConfig {
         name: "ktmb".to_owned(),
+        account: "1".to_owned(),
         is_active: true,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
@@ -86,6 +93,7 @@ async fn run_import_executes_active_provider_skips_inactive_and_releases_daily_b
       },
       ProviderConfig {
         name: "mybas-johor".to_owned(),
+        account: "1".to_owned(),
         is_active: false,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "mybas-johor".to_owned(),
@@ -93,6 +101,7 @@ async fn run_import_executes_active_provider_skips_inactive_and_releases_daily_b
         database_id: "db-johor".to_owned(),
       },
     ],
+    manual_providers: Vec::new(),
   };
 
   let summary = run_import(providers, test_runtime(100), client, fetcher, "unused.toml").await?;
@@ -125,10 +134,11 @@ async fn run_import_releases_unused_daily_lease_when_provider_preparation_fails_
   fetcher.push_response(Err(ProcessorError::Invariant("injected fetch failure".to_owned())));
   fetcher.push_stream("etag-1", Some(u64::try_from(archive.len())?), vec![archive]);
   let providers = ProvidersToml {
-    budget_provider: "ktmb".to_owned(),
+    accounts: single_account("1", "ktmb"),
     providers: vec![
       ProviderConfig {
         name: "ktmb".to_owned(),
+        account: "1".to_owned(),
         is_active: true,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
@@ -137,6 +147,7 @@ async fn run_import_releases_unused_daily_lease_when_provider_preparation_fails_
       },
       ProviderConfig {
         name: "rapid-rail-kl".to_owned(),
+        account: "1".to_owned(),
         is_active: true,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
@@ -144,6 +155,7 @@ async fn run_import_releases_unused_daily_lease_when_provider_preparation_fails_
         database_id: "db-rail".to_owned(),
       },
     ],
+    manual_providers: Vec::new(),
   };
 
   let summary = run_import(providers, test_runtime(100), client, fetcher, "unused.toml").await?;
@@ -176,15 +188,17 @@ async fn run_import_releases_only_unspent_budget_after_ambiguous_write_batch_err
   let fetcher = InMemoryFeedFetcher::new();
   fetcher.push_stream("etag-1", Some(u64::try_from(archive.len())?), vec![archive]);
   let providers = ProvidersToml {
-    budget_provider: "ktmb".to_owned(),
+    accounts: single_account("1", "ktmb"),
     providers: vec![ProviderConfig {
       name: "ktmb".to_owned(),
+      account: "1".to_owned(),
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
       ridership_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
+    manual_providers: Vec::new(),
   };
 
   let summary = run_import(providers, test_runtime(100), client, fetcher, "unused.toml").await?;
@@ -204,15 +218,17 @@ async fn run_import_with_shutdown_exits_cleanly_before_leasing_or_after_trigger(
   let client = D1Client::with_in_memory(transport.clone(), 5_000, 1_000);
   let fetcher = InMemoryFeedFetcher::new();
   let providers = ProvidersToml {
-    budget_provider: "ktmb".to_owned(),
+    accounts: single_account("1", "ktmb"),
     providers: vec![ProviderConfig {
       name: "ktmb".to_owned(),
+      account: "1".to_owned(),
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
       ridership_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
+    manual_providers: Vec::new(),
   };
   let shutdown = ShutdownSignal::new();
   shutdown.trigger();
@@ -239,10 +255,11 @@ async fn run_import_redistributes_multi_provider_waves_with_cached_extracted_csv
   fetcher.push_stream("etag-ktmb", Some(u64::try_from(ktmb_archive.len())?), vec![ktmb_archive]);
   fetcher.push_stream("etag-rail", Some(u64::try_from(rail_archive.len())?), vec![rail_archive]);
   let providers = ProvidersToml {
-    budget_provider: "ktmb".to_owned(),
+    accounts: single_account("1", "ktmb"),
     providers: vec![
       ProviderConfig {
         name: "ktmb".to_owned(),
+        account: "1".to_owned(),
         is_active: true,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
@@ -251,6 +268,7 @@ async fn run_import_redistributes_multi_provider_waves_with_cached_extracted_csv
       },
       ProviderConfig {
         name: "rapid-rail-kl".to_owned(),
+        account: "1".to_owned(),
         is_active: true,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
@@ -258,6 +276,7 @@ async fn run_import_redistributes_multi_provider_waves_with_cached_extracted_csv
         database_id: "db-rail".to_owned(),
       },
     ],
+    manual_providers: Vec::new(),
   };
 
   // Budget of 6 rows across 2 providers -> Wave 1 gives [3, 3]; small finishes at 1 row, big pauses at 3 rows
@@ -282,15 +301,17 @@ async fn run_import_soft_duration_limit_drains_and_releases_daily_budget() -> Re
   let fetcher = InMemoryFeedFetcher::new();
   fetcher.push_stream("etag-1", Some(u64::try_from(archive.len())?), vec![archive]);
   let providers = ProvidersToml {
-    budget_provider: "ktmb".to_owned(),
+    accounts: single_account("1", "ktmb"),
     providers: vec![ProviderConfig {
       name: "ktmb".to_owned(),
+      account: "1".to_owned(),
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
       ridership_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
+    manual_providers: Vec::new(),
   };
 
   let mut runtime = (*test_runtime(100)).clone();
@@ -386,10 +407,11 @@ async fn run_import_splits_tight_daily_write_budget_fairly_across_multiple_provi
   fetcher.push_stream("etag-ktmb", Some(u64::try_from(ktmb_archive.len())?), vec![ktmb_archive]);
   fetcher.push_stream("etag-rail", Some(u64::try_from(rail_archive.len())?), vec![rail_archive]);
   let providers = ProvidersToml {
-    budget_provider: "ktmb".to_owned(),
+    accounts: single_account("1", "ktmb"),
     providers: vec![
       ProviderConfig {
         name: "ktmb".to_owned(),
+        account: "1".to_owned(),
         is_active: true,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
@@ -398,6 +420,7 @@ async fn run_import_splits_tight_daily_write_budget_fairly_across_multiple_provi
       },
       ProviderConfig {
         name: "rapid-rail-kl".to_owned(),
+        account: "1".to_owned(),
         is_active: true,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
@@ -405,6 +428,7 @@ async fn run_import_splits_tight_daily_write_budget_fairly_across_multiple_provi
         database_id: "db-rail".to_owned(),
       },
     ],
+    manual_providers: Vec::new(),
   };
 
   let mut runtime = (*test_runtime(100_000)).clone();
@@ -447,15 +471,17 @@ async fn run_import_defers_ridership_when_gtfs_incomplete_and_reports_ridership_
   let fetcher = InMemoryFeedFetcher::new();
   fetcher.push_stream("etag-rail", Some(u64::try_from(rail_archive.len())?), vec![rail_archive]);
   let providers = ProvidersToml {
-    budget_provider: "rapid-rail-kl".to_owned(),
+    accounts: single_account("1", "rapid-rail-kl"),
     providers: vec![ProviderConfig {
       name: "rapid-rail-kl".to_owned(),
+      account: "1".to_owned(),
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "rapid-rail-kl".to_owned(),
       ridership_url: Some("https://example.invalid/ridership.parquet".to_owned()),
       database_id: "db-rail".to_owned(),
     }],
+    manual_providers: Vec::new(),
   };
 
   let summary = run_import(providers.clone(), test_runtime(2), client, fetcher.clone(), "unused.toml").await?;
@@ -520,10 +546,13 @@ async fn run_import_syncs_ridership_on_post_rotation_db_and_skips_on_budget_or_w
   let providers_file = std::env::temp_dir().join(format!("test-workflow-rotation-{}.toml", std::process::id()));
   std::fs::write(
     &providers_file,
-    r#"budget_provider = "ktmb"
+    r#"[[accounts]]
+name = "1"
+budget_provider = "ktmb"
 
 [[providers]]
 name = "ktmb"
+account = "1"
 is_active = false
 static_url = "https://example.invalid/"
 static_provider = "ktmb"
@@ -531,6 +560,7 @@ database_id = "db-ktmb"
 
 [[providers]]
 name = "rapid-rail-kl"
+account = "1"
 is_active = true
 static_url = "https://example.invalid/"
 static_provider = "rapid-rail-kl"
@@ -562,10 +592,11 @@ database_id = "db-rail-old"
   fetcher.push_stream("\"etag-gtfs\"", Some(u64::try_from(rail_archive.len())?), vec![rail_archive.clone()]);
   fetcher.push_stream("\"etag-p1\"", Some(u64::try_from(parquet_bytes.len())?), vec![parquet_bytes]);
   let providers = ProvidersToml {
-    budget_provider: "ktmb".to_owned(),
+    accounts: single_account("1", "ktmb"),
     providers: vec![
       ProviderConfig {
         name: "ktmb".to_owned(),
+        account: "1".to_owned(),
         is_active: false,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
@@ -574,6 +605,7 @@ database_id = "db-rail-old"
       },
       ProviderConfig {
         name: "rapid-rail-kl".to_owned(),
+        account: "1".to_owned(),
         is_active: true,
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
@@ -581,6 +613,7 @@ database_id = "db-rail-old"
         database_id: "db-rail-old".to_owned(),
       },
     ],
+    manual_providers: Vec::new(),
   };
 
   let summary = run_import(providers.clone(), test_runtime(100), client, fetcher, &providers_file).await?;
@@ -597,15 +630,17 @@ database_id = "db-rail-old"
 
   // Case 2: Write budget exhausted during GTFS wave -> ridership must be skipped without fetching Parquet.
   let rail_only = ProvidersToml {
-    budget_provider: "rapid-rail-kl".to_owned(),
+    accounts: single_account("1", "rapid-rail-kl"),
     providers: vec![ProviderConfig {
       name: "rapid-rail-kl".to_owned(),
+      account: "1".to_owned(),
       is_active: true,
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "rapid-rail-kl".to_owned(),
       ridership_url: Some("https://example.invalid/ridership.parquet".to_owned()),
       database_id: "db-rail".to_owned(),
     }],
+    manual_providers: Vec::new(),
   };
   let transport2 = InMemoryTransport::new();
   transport2.set_database_info(D1DatabaseInfo { name: "gtfs-rail".to_owned(), file_size: 10 }, 1);
@@ -634,5 +669,242 @@ database_id = "db-rail-old"
   assert!(summary3.has_error);
   assert!(!fetcher3.recorded_requests().iter().any(|req| req.url == "https://example.invalid/ridership.parquet"));
   assert!(transport3.recorded_queries().iter().any(|q| q.sql.contains("SET Reserved = Reserved - ?")));
+  Ok(())
+}
+
+#[tokio::test]
+async fn run_import_multi_account_routes_providers_to_separate_accounts_and_isolates_budgets_and_errors() -> Result<(), Box<dyn std::error::Error>> {
+  let ktmb_archive = zip_bytes(&[("stops.txt", b"stop_id,stop_name\nK1,KL Sentral\nK2,Mid Valley\n")])?;
+  let rail_archive = zip_bytes(&[("stops.txt", b"stop_id,stop_name\nR1,Gombak\nR2,KLCC\nR3,Pasar Seni\n")])?;
+
+  let providers = ProvidersToml {
+    accounts: vec![
+      AccountConfig { name: "1".to_owned(), budget_provider: Some("ktmb".to_owned()), daily_write_limit: None, max_databases: None, worker_url: None },
+      AccountConfig { name: "2".to_owned(), budget_provider: Some("rapid-rail-kl".to_owned()), daily_write_limit: None, max_databases: None, worker_url: None },
+    ],
+    providers: vec![
+      ProviderConfig {
+        name: "ktmb".to_owned(),
+        account: "1".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "ktmb".to_owned(),
+        ridership_url: None,
+        database_id: "db-ktmb-acc1".to_owned(),
+      },
+      ProviderConfig {
+        name: "rapid-rail-kl".to_owned(),
+        account: "2".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "rapid-rail-kl".to_owned(),
+        ridership_url: None,
+        database_id: "db-rail-acc2".to_owned(),
+      },
+    ],
+    manual_providers: Vec::new(),
+  };
+
+  // Case 1: Both accounts lease, import, swap, and release independently in one workflow run.
+  let acc1_transport = InMemoryTransport::new();
+  acc1_transport.set_database_info(D1DatabaseInfo { name: "gtfs-ktmb".to_owned(), file_size: 10 }, 1);
+  acc1_transport.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 5_000 })])]);
+
+  let acc2_transport = InMemoryTransport::new();
+  acc2_transport.set_database_info(D1DatabaseInfo { name: "gtfs-rail".to_owned(), file_size: 10 }, 1);
+  acc2_transport.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 6_000 })])]);
+
+  let mut clients = BTreeMap::new();
+  clients.insert("1".to_owned(), D1Client::with_in_memory(acc1_transport.clone(), 5_000, 1_000));
+  clients.insert("2".to_owned(), D1Client::with_in_memory(acc2_transport.clone(), 6_000, 1_000));
+
+  let fetcher = InMemoryFeedFetcher::new();
+  fetcher.push_stream("etag-ktmb", Some(u64::try_from(ktmb_archive.len())?), vec![ktmb_archive.clone()]);
+  fetcher.push_stream("etag-rail", Some(u64::try_from(rail_archive.len())?), vec![rail_archive.clone()]);
+
+  let summary = run_import_multi_account(providers.clone(), test_runtime(100), clients, fetcher, "unused.toml").await?;
+  assert!(!summary.deferred);
+  assert!(!summary.has_error);
+  assert_eq!(summary.total_rows_processed, 5);
+  assert_eq!(summary.remaining_providers, 0);
+
+  let acc1_queries = acc1_transport.recorded_queries();
+  let acc2_queries = acc2_transport.recorded_queries();
+  assert!(acc1_queries.iter().all(|q| q.db_id == "db-ktmb-acc1"));
+  assert!(acc2_queries.iter().all(|q| q.db_id == "db-rail-acc2"));
+  assert!(acc1_queries.iter().any(|q| q.sql == "ALTER TABLE \"stops__staging\" RENAME TO \"stops\""));
+  assert!(acc2_queries.iter().any(|q| q.sql == "ALTER TABLE \"stops__staging\" RENAME TO \"stops\""));
+  assert!(acc1_queries.iter().any(|q| q.sql.contains("SET Reserved = Reserved - ?")));
+  assert!(acc2_queries.iter().any(|q| q.sql.contains("SET Reserved = Reserved - ?")));
+
+  // Case 2: Account 1 defers cleanly (0 daily budget left) while Account 2 still imports and swaps cleanly.
+  let defer_acc1 = InMemoryTransport::new();
+  defer_acc1.push_query_response(vec![ok_rows(Vec::new())]); // acquire_daily_budget returns 0 rows
+
+  let healthy_acc2 = InMemoryTransport::new();
+  healthy_acc2.set_database_info(D1DatabaseInfo { name: "gtfs-rail".to_owned(), file_size: 10 }, 1);
+  healthy_acc2.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 6_000 })])]);
+
+  let mut clients2 = BTreeMap::new();
+  clients2.insert("1".to_owned(), D1Client::with_in_memory(defer_acc1.clone(), 5_000, 1_000));
+  clients2.insert("2".to_owned(), D1Client::with_in_memory(healthy_acc2.clone(), 6_000, 1_000));
+
+  let fetcher2 = InMemoryFeedFetcher::new();
+  fetcher2.push_stream("etag-rail", Some(u64::try_from(rail_archive.len())?), vec![rail_archive.clone()]);
+
+  let summary2 = run_import_multi_account(providers.clone(), test_runtime(100), clients2, fetcher2, "unused.toml").await?;
+  assert!(!summary2.deferred);
+  assert!(!summary2.has_error);
+  assert_eq!(summary2.total_rows_processed, 3);
+  assert_eq!(defer_acc1.recorded_queries().len(), 1);
+  assert!(healthy_acc2.recorded_queries().iter().any(|q| q.sql == "ALTER TABLE \"stops__staging\" RENAME TO \"stops\""));
+
+  // Case 3: Account 1 fails budget lease with API error while Account 2 still imports and releases unused budget (CLI marks has_error = true).
+  let err_acc1 = InMemoryTransport::new();
+  err_acc1.push_outcome(Err(crate::d1::D1Error::ApiError("HTTP 401 unauthorized".to_owned()).into()));
+
+  let healthy_acc2_case3 = InMemoryTransport::new();
+  healthy_acc2_case3.set_database_info(D1DatabaseInfo { name: "gtfs-rail".to_owned(), file_size: 10 }, 1);
+  healthy_acc2_case3.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 6_000 })])]);
+
+  let mut clients3 = BTreeMap::new();
+  clients3.insert("1".to_owned(), D1Client::with_in_memory(err_acc1, 5_000, 1_000));
+  clients3.insert("2".to_owned(), D1Client::with_in_memory(healthy_acc2_case3.clone(), 6_000, 1_000));
+
+  let fetcher3 = InMemoryFeedFetcher::new();
+  fetcher3.push_stream("etag-rail", Some(u64::try_from(rail_archive.len())?), vec![rail_archive]);
+
+  let summary3 = run_import_multi_account(providers, test_runtime(100), clients3, fetcher3, "unused.toml").await?;
+  assert!(!summary3.deferred);
+  assert!(summary3.has_error);
+  assert_eq!(summary3.total_rows_processed, 3);
+  assert!(healthy_acc2_case3.recorded_queries().iter().any(|q| q.sql == "ALTER TABLE \"stops__staging\" RENAME TO \"stops\""));
+  assert!(healthy_acc2_case3.recorded_queries().iter().any(|q| q.sql.contains("SET Reserved = Reserved - ?")));
+
+  Ok(())
+}
+
+#[tokio::test]
+async fn run_import_multi_account_isolates_startup_account_errors_and_releases_leases_on_wave_invariant_error() -> Result<(), Box<dyn std::error::Error>> {
+  let ktmb_archive = zip_bytes(&[("stops.txt", b"stop_id,stop_name\nK1,KL Sentral\n")])?;
+
+  // Case 1: Account 2 has an active provider but an unprovisioned budget_provider (empty database_id),
+  // and Account 3 is missing its D1Client (e.g., missing credentials in main.rs).
+  // Account 1 must still lease, import, swap, and release its unused daily lease while summary.has_error is true.
+  let mixed_accounts = ProvidersToml {
+    accounts: vec![
+      AccountConfig { name: "1".to_owned(), budget_provider: Some("ktmb".to_owned()), daily_write_limit: None, max_databases: None, worker_url: None },
+      AccountConfig { name: "2".to_owned(), budget_provider: Some("rapid-rail-kl".to_owned()), daily_write_limit: None, max_databases: None, worker_url: None },
+      AccountConfig { name: "3".to_owned(), budget_provider: Some("mybas-johor".to_owned()), daily_write_limit: None, max_databases: None, worker_url: None },
+    ],
+    providers: vec![
+      ProviderConfig {
+        name: "ktmb".to_owned(),
+        account: "1".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "ktmb".to_owned(),
+        ridership_url: None,
+        database_id: "db-ktmb-acc1".to_owned(),
+      },
+      ProviderConfig {
+        name: "rapid-rail-kl".to_owned(),
+        account: "2".to_owned(),
+        is_active: false,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "rapid-rail-kl".to_owned(),
+        ridership_url: None,
+        database_id: String::new(),
+      },
+      ProviderConfig {
+        name: "rapid-bus-kl".to_owned(),
+        account: "2".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "rapid-bus-kl".to_owned(),
+        ridership_url: None,
+        database_id: "db-bus-acc2".to_owned(),
+      },
+      ProviderConfig {
+        name: "mybas-johor".to_owned(),
+        account: "3".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "mybas-johor".to_owned(),
+        ridership_url: None,
+        database_id: "db-johor-acc3".to_owned(),
+      },
+    ],
+    manual_providers: Vec::new(),
+  };
+
+  let acc1_transport = InMemoryTransport::new();
+  acc1_transport.set_database_info(D1DatabaseInfo { name: "gtfs-ktmb".to_owned(), file_size: 10 }, 1);
+  acc1_transport.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 5_000 })])]);
+  let acc2_transport = InMemoryTransport::new();
+  let mut clients = BTreeMap::new();
+  clients.insert("1".to_owned(), D1Client::with_in_memory(acc1_transport.clone(), 5_000, 1_000));
+  clients.insert("2".to_owned(), D1Client::with_in_memory(acc2_transport.clone(), 5_000, 1_000));
+  let fetcher1 = InMemoryFeedFetcher::new();
+  fetcher1.push_stream("etag-ktmb", Some(u64::try_from(ktmb_archive.len())?), vec![ktmb_archive.clone()]);
+  let summary = run_import_multi_account(mixed_accounts, test_runtime(100), clients, fetcher1, "unused.toml").await?;
+  assert!(summary.has_error);
+  assert_eq!(summary.total_rows_processed, 1);
+  assert!(acc2_transport.recorded_queries().is_empty());
+  assert!(acc1_transport.recorded_queries().iter().any(|q| q.sql == "ALTER TABLE \"stops__staging\" RENAME TO \"stops\""));
+  assert!(acc1_transport.recorded_queries().iter().any(|q| q.sql.contains("SET Reserved = Reserved - ?")));
+
+  // Case 2: Both accounts acquire leases, then run_waves fails its MAX_ROWS_PER_WORKFLOW invariant (1 row for 2 providers).
+  // Both leased accounts must release their unused daily budget before returning the error.
+  let rail_archive = zip_bytes(&[("stops.txt", b"stop_id,stop_name\nR1,Gombak\n")])?;
+  let two_active = ProvidersToml {
+    accounts: vec![
+      AccountConfig { name: "1".to_owned(), budget_provider: Some("ktmb".to_owned()), daily_write_limit: None, max_databases: None, worker_url: None },
+      AccountConfig { name: "2".to_owned(), budget_provider: Some("rapid-rail-kl".to_owned()), daily_write_limit: None, max_databases: None, worker_url: None },
+    ],
+    providers: vec![
+      ProviderConfig {
+        name: "ktmb".to_owned(),
+        account: "1".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "ktmb".to_owned(),
+        ridership_url: None,
+        database_id: "db-ktmb-acc1".to_owned(),
+      },
+      ProviderConfig {
+        name: "rapid-rail-kl".to_owned(),
+        account: "2".to_owned(),
+        is_active: true,
+        static_url: "https://example.invalid/".to_owned(),
+        static_provider: "rapid-rail-kl".to_owned(),
+        ridership_url: None,
+        database_id: "db-rail-acc2".to_owned(),
+      },
+    ],
+    manual_providers: Vec::new(),
+  };
+
+  let acc1_wave_err = InMemoryTransport::new();
+  acc1_wave_err.set_database_info(D1DatabaseInfo { name: "gtfs-ktmb".to_owned(), file_size: 10 }, 1);
+  acc1_wave_err.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 5_000 })])]);
+
+  let acc2_wave_err = InMemoryTransport::new();
+  acc2_wave_err.set_database_info(D1DatabaseInfo { name: "gtfs-rail".to_owned(), file_size: 10 }, 1);
+  acc2_wave_err.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 5_000 })])]);
+
+  let mut wave_clients = BTreeMap::new();
+  wave_clients.insert("1".to_owned(), D1Client::with_in_memory(acc1_wave_err.clone(), 5_000, 1_000));
+  wave_clients.insert("2".to_owned(), D1Client::with_in_memory(acc2_wave_err.clone(), 5_000, 1_000));
+
+  let fetcher = InMemoryFeedFetcher::new();
+  fetcher.push_stream("etag-ktmb", Some(u64::try_from(ktmb_archive.len())?), vec![ktmb_archive]);
+  fetcher.push_stream("etag-rail", Some(u64::try_from(rail_archive.len())?), vec![rail_archive]);
+
+  let wave_err = run_import_multi_account(two_active, test_runtime(1), wave_clients, fetcher, "unused.toml").await;
+  assert!(wave_err.is_err());
+  assert!(acc1_wave_err.recorded_queries().iter().any(|q| q.sql.contains("SET Reserved = Reserved - ?")), "Account 1 must release unused lease on wave error");
+  assert!(acc2_wave_err.recorded_queries().iter().any(|q| q.sql.contains("SET Reserved = Reserved - ?")), "Account 2 must release unused lease on wave error");
+
   Ok(())
 }

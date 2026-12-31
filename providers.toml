@@ -6,11 +6,15 @@
 # The deploy script will automatically provision the D1 database,
 # fill in the `database_id`, generate wrangler.toml, and deploy!
 
-# Keep the budget on this provider; moving it requires preserving its ledger.
+# Keep each account's budget on its designated budget_provider; moving it requires preserving its ledger.
+[[accounts]]
+name = "1"
 budget_provider = "ktmb"
+worker_url = "https://my-gtfs-worker.henius98.workers.dev"
 
 [[providers]]
 name = "mybas-johor"
+account = "1"
 is_active = true
 static_url = "https://api.data.gov.my/gtfs-static/"
 static_provider = "mybas-johor"
@@ -18,6 +22,7 @@ database_id = "c617037b-5f08-43b1-8a68-9e674bbd2a03"
 
 [[providers]]
 name = "ktmb"
+account = "1"
 is_active = true
 map_departure_times = true
 static_url = "https://api.data.gov.my/gtfs-static/"
@@ -26,6 +31,7 @@ database_id = "6588b1c2-18c2-461b-908f-b26f4c3be298"
 
 [[providers]]
 name = "rapid-bus-mrtfeeder"
+account = "1"
 is_active = true
 static_url = "https://api.data.gov.my/gtfs-static/"
 static_provider = "prasarana?category=rapid-bus-mrtfeeder"
@@ -33,6 +39,7 @@ database_id = "4834f12b-7894-4a89-8405-d632aaeff5d6"
 
 [[providers]]
 name = "rapid-rail-kl"
+account = "1"
 is_active = true
 map_departure_times = true
 static_url = "https://api.data.gov.my/gtfs-static/"
@@ -42,6 +49,7 @@ database_id = "2dab4d70-cb49-405b-89a2-82117ca288b8"
 
 [[providers]]
 name = "rapid-bus-kl"
+account = "1"
 is_active = true
 static_url = "https://api.data.gov.my/gtfs-static/"
 static_provider = "prasarana?category=rapid-bus-kl"
@@ -49,6 +57,7 @@ database_id = "5bc9bf7f-05cf-458b-96e9-27f1833e0774"
 
 [[providers]]
 name = "rapid-bus-penang"
+account = "1"
 is_active = true
 static_url = "https://api.data.gov.my/gtfs-static/"
 static_provider = "prasarana?category=rapid-bus-penang"
@@ -56,6 +65,7 @@ database_id = "5e0f6c68-0cd4-4360-8a40-8156256ad9e3"
 
 [[manual_providers]]
 name = "intercity-bus"
+account = "1"
 is_active = true
 map_departure_times = true
 database_id = "7374ab28-17a9-460f-8a33-8faa2bb5a57c"

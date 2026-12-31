@@ -62,6 +62,7 @@ my-GTFS-worker/
 │   ├── generate-bruno.py        # Regenerates Bruno status & upstream GTFS requests
 │   ├── local-d1-importer.mjs    # Local Wrangler D1 HTTP bridge + importer CLI runner
 │   ├── schema_parser.rs         # Shared SQL parser used by importer/build.rs & worker/build.rs
+│   ├── with-cf-secrets.py       # Scopes CLOUDFLARE_* secrets to importer/deploy steps in CI
 │   └── count_csv_rows.py        # Helper to count rows across extracted GTFS CSVs
 ├── importer/                    # Standalone GTFS Importer CLI crate
 │   ├── Cargo.toml
@@ -198,13 +199,13 @@ Copy the example environment file and add your Cloudflare credentials:
 cp .env.example .env
 ```
 
-Edit `.env` and fill in `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`.
+Edit `.env` and fill in `CLOUDFLARE_ACCOUNT_ID_<NAME>` and `CLOUDFLARE_API_TOKEN_<NAME>` for each account declared under `[[accounts]]` in `providers.toml` (for example, `CLOUDFLARE_ACCOUNT_ID_1` / `CLOUDFLARE_API_TOKEN_1` and `CLOUDFLARE_ACCOUNT_ID_2` / `CLOUDFLARE_API_TOKEN_2`; single-account setups may also fall back to unprefixed `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`).
 
 The importer requires these environment variables from the server environment (`.env` locally or GitHub repository `vars` in CI). Missing or invalid values fail fast without silent fallback defaults. Every import run must acquire capacity from the shared daily write ledger.
 
 | Variable                         | Example | Purpose                                                                                                                          |
 | -------------------------------- | ------: | -------------------------------------------------------------------------------------------------------------------------------- |
-| `D1_CONCURRENCY_LIMIT`           |      30 | Global concurrent D1 REST requests (`1..=64`; derives `2x` CSV producers)                                                        |
+| `D1_CONCURRENCY_LIMIT`           |      30 | Per-account concurrent D1 REST requests (`1..=64`; derives `2x` shared CSV producers)                                            |
 | `D1_DATABASE_CONCURRENCY_LIMIT`  |       6 | Optional per-database D1 concurrency cap (`1..=D1_CONCURRENCY_LIMIT`; defaults to `min(D1_CONCURRENCY_LIMIT, 4)`)                |
 | `D1_MAX_DATABASES`               |      10 | Refuse automatic rotation or provisioning once the configured account database count is reached (`1..=50000`)                    |
 | `QUERY_STATEMENT_BATCH_SIZE`     |    2000 | Maximum CSV rows encoded in one SQL statement (`1..=10000`)                                                                      |
@@ -233,7 +234,7 @@ Optional CLI overrides read by `importer/src/main.rs`:
 
 D1 Free includes 100,000 rows written and 5 million rows read per account per UTC day, 500 MB per database, 10 databases, and 5 GB total storage. Indexed writes count toward the write allowance as additional rows. See Cloudflare's [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) and [platform limits](https://developers.cloudflare.com/d1/platform/limits/).
 
-The importer reserves up to `D1_DAILY_WRITE_LIMIT` atomically in `0_daily_import_budget` before preparing providers, leasing whatever remaining daily capacity fits. `budget_provider` in `providers.toml` (`ktmb`) selects the database holding this shared ledger. All importer deployments for the account must share the same ledger; external writers and older binaries are not accounted for automatically. Never reset or move the ledger during an active UTC day; automatic rotation of the budget database is blocked to preserve accounting.
+The importer reserves up to each account's effective daily write limit (`[[accounts]].daily_write_limit` or `D1_DAILY_WRITE_LIMIT`) atomically in that account's `0_daily_import_budget` table before preparing providers, leasing whatever remaining daily capacity fits. Each `[[accounts]]` block in `providers.toml` sets its own `budget_provider` (e.g., `ktmb` on account `1`) holding that account's ledger. During a single import process, accounts track independent D1 write budgets, database limits, and HTTP concurrency while sharing `MAX_ROWS_PER_WORKFLOW`, CSV producer concurrency, and temporary feed storage; if one account exhausts its daily budget or errors, healthy accounts still complete and release unused capacity. Never reset or move an account's ledger during an active UTC day; automatic rotation of any account's budget database is blocked to preserve accounting.
 
 A 100,000-write lease allocates 2,000 writes to metadata (`METADATA_WRITE_RESERVE`) and 2 ledger writes (`LEDGER_WRITE_RESERVE`), leaving 97,998 writes for data batches (`importer/src/budget.rs`). Each file reserves its checkpoint write before uploading. Data statement groups reserve `logical_rows × max_writes_per_row` upfront in sequential file order—where `max_writes_per_row` is `1` for `WITHOUT ROWID` single-B-tree staging tables and `2` otherwise—and settle against actual `meta.rows_written` post-query. Replaying already-staged rows produces zero actual writes and immediately returns the reservation to the pool. When remaining data writes drop below a full batch or statement group, batch sizes and statement groups shrink automatically to fit. Completed and error-terminated runs return only provably unused capacity; crashes or ambiguous write failures consume their reserved upper bound. Mutating requests retry only definite pre-execution rejections (`429 Too Many Requests` or connection errors). Data writes pause 2 minutes before UTC midnight (`86,280s`) so in-flight batches drain and checkpoints save before the final-minute cutoff (`86,340s`).
 
@@ -243,13 +244,21 @@ Rotation is serialized across providers and requires account database count `< D
 
 The scheduled import job has a 10-minute runner timeout and runs twice daily at 04:00 and 13:00 UTC+8 (`Asia/Singapore`), using at most ~620 scheduled Linux runner minutes per 31-day month (excluding builds and manual runs). Manual dispatches (`workflow_dispatch`) let you select `1000`, `2000`, or `vars.MAX_ROWS_PER_WORKFLOW` as the logical-row cap and share the same daily ledger.
 
-### 2. Add a Provider
+### 2. Add an Account or Provider
 
-All provider configuration lives in `providers.toml`. Add a provider block with an empty `database_id`:
+All account and provider configuration lives in `providers.toml`. Define one `[[accounts]]` entry per Cloudflare account and assign each provider with `account = "<name>"`:
 
 ```toml
+[[accounts]]
+name = "2"
+budget_provider = "rapid-rail-kl"
+worker_url = "https://my-gtfs-worker.<account-2-subdomain>.workers.dev" # optional, used by OpenAPI & Bruno generators
+# daily_write_limit = 100000  # optional override for D1_DAILY_WRITE_LIMIT
+# max_databases = 10          # optional override for D1_MAX_DATABASES
+
 [[providers]]
 name = "mybas-johor"
+account = "1"
 is_active = true
 static_url = "https://api.data.gov.my/gtfs-static/"
 static_provider = "mybas-johor"
@@ -261,22 +270,24 @@ Create `migrations/<provider>/0_gtfs_schema.sql` before deploying so both `impor
 ### 3. Deploy the Database and Worker
 
 ```bash
-# Deploy all active providers (provisions missing D1 DBs, generates wrangler.toml, applies migrations, deploys worker)
+# Deploy all configured accounts (provisions missing D1 DBs per account, applies migrations, deploys each account's worker, regenerates unified wrangler.toml)
 ./scripts/deploy.sh
+# Or target specific account(s):
+./scripts/deploy.sh --account 2
 ```
 
-`scripts/deploy.sh` requires `D1_MAX_DATABASES` (loaded from `.env` if present) and performs:
+`scripts/deploy.sh` requires `D1_MAX_DATABASES` (loaded from `.env` if present, overridable per account) and performs:
 
-1. Iterates over all active providers (`is_active = true`) in `providers.toml`
-2. Auto-provisions missing D1 databases (respecting `D1_MAX_DATABASES`) and writes `database_id` back to `providers.toml`
-3. Regenerates `wrangler.toml` via `./scripts/generate-wrangler.sh`
-4. Creates `migrations/<provider>` (if missing) and applies remote D1 migrations
-5. Deploys the unified Worker via `wrangler deploy`
+1. Iterates over each target `[[accounts]]` entry in `providers.toml` using `CLOUDFLARE_ACCOUNT_ID_<NAME>` and `CLOUDFLARE_API_TOKEN_<NAME>`
+2. Auto-provisions missing D1 databases in that account (respecting `max_databases` / `D1_MAX_DATABASES`) and writes `database_id` back to `providers.toml`
+3. Synthesizes an ephemeral per-account Wrangler config via `./scripts/generate-wrangler.sh --account <name> --output <tmp>` (binding only that account's D1 databases with zero Wrangler warnings)
+4. Creates `migrations/<provider>` (if missing) and applies remote D1 migrations against that account's D1 databases
+5. Deploys that account's Worker via `wrangler deploy --config <tmp>` and regenerates the unified local `wrangler.toml`
 
 ### 4. Setup GitHub Actions
 
 1. Push your code to GitHub.
-2. Add `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` as Repository Secrets.
+2. Add `CLOUDFLARE_ACCOUNT_ID_<NAME>` and `CLOUDFLARE_API_TOKEN_<NAME>` as Repository Secrets for each account in `providers.toml` (workflows automatically forward all matching `CLOUDFLARE_ACCOUNT_ID*` and `CLOUDFLARE_API_TOKEN*` secrets—no YAML edits needed when adding more accounts).
 3. Configure every required importer tuning variable from the table above as Repository Variables (`.github/workflows/run_importer.yml` passes `${{ vars.* }}` directly with no fallback defaults).
 4. `.github/workflows/build_importer.yml` runs formatting, clippy, unit/SQL/e2e tests, live-feed schema validation, and benchmarks on pushes/PRs, and publishes the release binary to the rolling `latest-cron` GitHub release on `main`.
 5. `.github/workflows/run_importer.yml` downloads `latest-cron` twice daily (04:00 and 13:00 UTC+8, `Asia/Singapore`), runs the importer, and automatically commits updated `providers.toml`/`wrangler.toml` and redeploys the Worker if a database rotation occurred.

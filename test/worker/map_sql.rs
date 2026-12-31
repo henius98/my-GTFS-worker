@@ -287,12 +287,6 @@ fn timetable_map_queries_isolate_operators_sharing_route_id_and_filter_by_date()
     db.prepare(&filtered_stops_sql)?.query_map(params!["cpo", r#"["bentong-kl"]"#], |row| Ok((row.get(2)?, row.get(3)?, row.get(6)?)))?.collect::<Result<_, _>>()?;
   assert_eq!(seqs, vec![(1, "bentong".into(), Some(3.522)), (2, "pekeliling".into(), Some(3.172)), (3, "unlisted-end".into(), None)]);
 
-  // Missing endpoint stop row in `stops` must remain in `timetable_route_stops.sql` (LEFT JOIN) so min_seq/max_seq do not shift onto intermediate stops.
-  db.execute("INSERT INTO route_stops (operator_id, route_id, stop_sequence, stop_id, offset_mins) VALUES ('cpo', 'bentong-kl', 3, 'unlisted-end', 95)", [])?;
-  let seqs: Vec<(i64, String, Option<f64>)> =
-    db.prepare(&filtered_stops_sql)?.query_map(params!["cpo", r#"["bentong-kl"]"#], |row| Ok((row.get(2)?, row.get(3)?, row.get(6)?)))?.collect::<Result<_, _>>()?;
-  assert_eq!(seqs, vec![(1, "bentong".into(), Some(3.522)), (2, "pekeliling".into(), Some(3.172)), (3, "unlisted-end".into(), None)]);
-
   let filtered_deps_sql = map_sql("timetable_departures.sql")?
     .replace("__WEEKDAY__", "friday")
     .replace("__DATE__", "20260925")

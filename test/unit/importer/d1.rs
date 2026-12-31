@@ -258,7 +258,7 @@ async fn commit_provider_swap_reserves_rename_ddl_writes_and_settles_overage_wit
 fn http_d1_transport_base_url_trims_trailing_slash_and_rejects_empty() -> Result<(), D1Error> {
   let runtime = RuntimeConfig {
     csv_concurrency_limit: 1,
-    d1_global_concurrency_limit: 1,
+    d1_account_concurrency_limit: 1,
     d1_database_concurrency_limit: 1,
     d1_max_databases: 1,
     query_statement_batch_size: 1,

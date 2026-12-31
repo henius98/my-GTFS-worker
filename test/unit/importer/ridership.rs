@@ -19,7 +19,7 @@ use std::time::Duration;
 fn test_runtime() -> RuntimeConfig {
   RuntimeConfig {
     csv_concurrency_limit: 4,
-    d1_global_concurrency_limit: 4,
+    d1_account_concurrency_limit: 4,
     d1_database_concurrency_limit: 2,
     d1_max_databases: 10,
     query_statement_batch_size: 2000,
@@ -431,6 +431,7 @@ async fn sync_provider_ridership_stages_swaps_both_tables_and_skips_on_304() -> 
     write_parquet_fixture(&[vec![("A0: All Stations", "KG18: Bukit Bintang", d1, 8_000), ("KG18: Bukit Bintang", "A0: All Stations", d1, 7_000), ("KJ01: Gombak", "KG18: Bukit Bintang", d1, 1_200)]])?;
   let provider = ProviderConfig {
     name: "rapid-rail-kl".to_owned(),
+    account: "1".to_owned(),
     is_active: true,
     static_url: "https://example.invalid/".to_owned(),
     static_provider: "prasarana?category=rapid-rail-kl".to_owned(),

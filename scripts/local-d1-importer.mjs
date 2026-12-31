@@ -98,7 +98,7 @@ function sumResultMeta(results) {
   return { rowsRead, rowsWritten };
 }
 
-export async function startLocalD1Bridge({ configPath, persistDir, port = 0, quiet = false, logQueries = false }) {
+export async function startLocalD1Bridge({ configPath, persistDir, port = 0, quiet = false, logQueries = false, accountByDatabaseId = null }) {
   const databases = parseWranglerDatabases(configPath);
   const proxy = await getPlatformProxy({
     configPath,
@@ -120,19 +120,37 @@ export async function startLocalD1Bridge({ configPath, persistDir, port = 0, qui
   let rowsRead = 0;
   let rowsWritten = 0;
   let errorResponses = 0;
+  const queriesByAccount = new Map();
+
+  const recordAccountHit = (accountId) => {
+    queriesByAccount.set(accountId, (queriesByAccount.get(accountId) ?? 0) + 1);
+  };
 
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://127.0.0.1");
-      const match = url.pathname.match(/^\/client\/v4\/accounts\/[^/]+\/d1\/database(?:\/([^/]+)(?:\/(query))?)?$/);
+      const match = url.pathname.match(/^\/client\/v4\/accounts\/([^/]+)\/d1\/database(?:\/([^/]+)(?:\/(query))?)?$/);
       if (!match) {
         return sendJson(res, 404, { success: false, errors: [{ message: `Unknown path ${url.pathname}` }] });
       }
-      const [, dbId, action] = match;
+      const [, accountId, dbId, action] = match;
 
       if (!dbId && req.method === "GET") {
-        const list = Array.from(dbById.values()).map((entry) => ({ uuid: entry.databaseId, name: entry.databaseName }));
+        const list = Array.from(dbById.values())
+          .filter((entry) => !accountByDatabaseId || accountByDatabaseId.get(entry.databaseId) === accountId)
+          .map((entry) => ({ uuid: entry.databaseId, name: entry.databaseName }));
         return sendJson(res, 200, { success: true, result: list, result_info: { total_count: list.length } });
+      }
+
+      if (dbId && accountByDatabaseId) {
+        const expectedAccountId = accountByDatabaseId.get(dbId);
+        if (expectedAccountId && expectedAccountId !== accountId) {
+          errorResponses += 1;
+          return sendJson(res, 404, {
+            success: false,
+            errors: [{ message: `Database ${dbId} does not belong to account ${accountId} (expected ${expectedAccountId})` }],
+          });
+        }
       }
 
       if (dbId && !action && req.method === "GET") {
@@ -140,6 +158,7 @@ export async function startLocalD1Bridge({ configPath, persistDir, port = 0, qui
         if (!entry) {
           return sendJson(res, 404, { success: false, errors: [{ message: `Database ${dbId} not found` }] });
         }
+        recordAccountHit(accountId);
         const probe = await entry.db.prepare("SELECT 1").all();
         const fileSize = Number(probe?.meta?.size_after ?? 0);
         return sendJson(res, 200, { success: true, result: { uuid: entry.databaseId, name: entry.databaseName, file_size: fileSize } });
@@ -150,6 +169,7 @@ export async function startLocalD1Bridge({ configPath, persistDir, port = 0, qui
         if (!entry) {
           return sendJson(res, 404, { success: false, errors: [{ message: `Database ${dbId} not found` }] });
         }
+        recordAccountHit(accountId);
         const body = await readJsonBody(req);
         if (Array.isArray(body.batch)) {
           batchQueries += 1;
@@ -202,7 +222,14 @@ export async function startLocalD1Bridge({ configPath, persistDir, port = 0, qui
     baseUrl,
     port: address.port,
     databases: dbById,
-    stats: () => ({ singleQueries, batchQueries, rowsRead, rowsWritten, errorResponses }),
+    stats: () => ({
+      singleQueries,
+      batchQueries,
+      rowsRead,
+      rowsWritten,
+      errorResponses,
+      queriesByAccount: Object.fromEntries(queriesByAccount),
+    }),
     close: async () => {
       await new Promise((resolve) => server.close(resolve));
       await proxy.dispose();
@@ -234,10 +261,19 @@ function loadDotEnvDefaults(envPath) {
   return loaded;
 }
 
+export function accountEnvSuffix(accountName) {
+  return String(accountName).toUpperCase().replace(/-/g, "_");
+}
+
+export function localAccountIdFor(accountName) {
+  return `local-account-${accountName}`;
+}
+
 export function parseProvidersToml(providersPath) {
   const raw = fs.readFileSync(providersPath, "utf8");
-  let budgetProvider = null;
+  const accounts = [];
   const providers = [];
+  const manualProviders = [];
   let section = null;
   let current = null;
 
@@ -249,9 +285,15 @@ export function parseProvidersToml(providersPath) {
     const headerMatch = line.match(/^\[\[([^\]]+)\]\]$/);
     if (headerMatch) {
       section = headerMatch[1].trim();
-      if (section === "providers") {
-        current = { name: "", isActive: false, staticUrl: "", staticProvider: "", databaseId: "" };
+      if (section === "accounts") {
+        current = { name: "", budgetProvider: "", dailyWriteLimit: null, maxDatabases: null, workerUrl: "" };
+        accounts.push(current);
+      } else if (section === "providers") {
+        current = { name: "", account: "", isActive: false, staticUrl: "", staticProvider: "", ridershipUrl: "", databaseId: "" };
         providers.push(current);
+      } else if (section === "manual_providers") {
+        current = { name: "", account: "", isActive: false, databaseId: "" };
+        manualProviders.push(current);
       } else {
         current = null;
       }
@@ -265,10 +307,15 @@ export function parseProvidersToml(providersPath) {
     const rawValue = line.slice(sep + 1).trim();
     const strMatch = rawValue.match(/^"([^"]*)"$/);
 
-    if (section === null && key === "budget_provider" && strMatch) {
-      budgetProvider = strMatch[1];
-    } else if (section === "providers" && current) {
+    if (section === "accounts" && current) {
       if (key === "name" && strMatch) current.name = strMatch[1];
+      else if (key === "budget_provider" && strMatch) current.budgetProvider = strMatch[1];
+      else if (key === "daily_write_limit") current.dailyWriteLimit = Number(rawValue.replace(/_/g, ""));
+      else if (key === "max_databases") current.maxDatabases = Number(rawValue.replace(/_/g, ""));
+      else if (key === "worker_url" && strMatch) current.workerUrl = strMatch[1];
+    } else if ((section === "providers" || section === "manual_providers") && current) {
+      if (key === "name" && strMatch) current.name = strMatch[1];
+      else if (key === "account" && strMatch) current.account = strMatch[1];
       else if (key === "is_active") current.isActive = rawValue === "true";
       else if (key === "static_url" && strMatch) current.staticUrl = strMatch[1];
       else if (key === "static_provider" && strMatch) current.staticProvider = strMatch[1];
@@ -277,11 +324,36 @@ export function parseProvidersToml(providersPath) {
     }
   }
 
-  return { budgetProvider, providers };
+  return { accounts, providers, manualProviders };
+}
+
+function requiredBudgetKeysForAccounts(accounts, accountNames) {
+  const accountByName = new Map(accounts.map((account) => [account.name, account]));
+  const keys = new Set();
+  for (const accountName of accountNames) {
+    const account = accountByName.get(accountName);
+    if (account?.budgetProvider) {
+      keys.add(`${accountName}:${account.budgetProvider}`);
+    }
+  }
+  return keys;
 }
 
 export function validateProviderDatabaseIds(providersPath, wranglerDatabases, selectedProviders = null) {
   const parsed = parseProvidersToml(providersPath);
+  if (parsed.accounts.length === 0) {
+    throw new Error(`${providersPath} must define at least one [[accounts]] entry.`);
+  }
+  const accountByName = new Map();
+  for (const account of parsed.accounts) {
+    if (!account.name || !/^[A-Za-z0-9_-]+$/.test(account.name)) {
+      throw new Error(`Invalid account name "${account.name}" in ${providersPath}.`);
+    }
+    if (accountByName.has(account.name)) {
+      throw new Error(`Duplicate account name "${account.name}" in ${providersPath}.`);
+    }
+    accountByName.set(account.name, account);
+  }
   const selectedSet = selectedProviders ? new Set(selectedProviders) : null;
   if (selectedSet) {
     const knownNames = new Set(parsed.providers.map((entry) => entry.name));
@@ -291,10 +363,39 @@ export function validateProviderDatabaseIds(providersPath, wranglerDatabases, se
     }
   }
 
+  for (const manual of parsed.manualProviders || []) {
+    if (!accountByName.has(manual.account)) {
+      throw new Error(`Manual provider ${manual.name} references unknown account "${manual.account}" in ${providersPath}.`);
+    }
+  }
+
+  const activeAccounts = new Set();
+  for (const provider of parsed.providers) {
+    if (!accountByName.has(provider.account)) {
+      throw new Error(`Provider ${provider.name} references unknown account "${provider.account}" in ${providersPath}.`);
+    }
+    const isActive = selectedSet ? selectedSet.has(provider.name) : provider.isActive;
+    if (isActive && provider.databaseId) {
+      activeAccounts.add(provider.account);
+    }
+  }
+
+  for (const account of parsed.accounts) {
+    const owned = parsed.providers.filter((provider) => provider.account === account.name);
+    if (owned.length > 0 && !account.budgetProvider) {
+      throw new Error(`Account "${account.name}" in ${providersPath} must define budget_provider.`);
+    }
+    if (account.budgetProvider && !owned.some((provider) => provider.name === account.budgetProvider)) {
+      throw new Error(`Account "${account.name}" budget_provider "${account.budgetProvider}" must name a [[providers]] entry in that account.`);
+    }
+  }
+
+  const requiredBudgetProviders = requiredBudgetKeysForAccounts(parsed.accounts, activeAccounts);
+
   const wranglerIds = new Set(wranglerDatabases.map((entry) => entry.databaseId));
   const required = [];
   for (const provider of parsed.providers) {
-    const isBudget = provider.name === parsed.budgetProvider;
+    const isBudget = requiredBudgetProviders.has(`${provider.account}:${provider.name}`);
     const isActive = selectedSet ? selectedSet.has(provider.name) : provider.isActive;
     if ((isBudget || isActive) && provider.databaseId) {
       required.push(provider);
@@ -314,13 +415,27 @@ export function validateProviderDatabaseIds(providersPath, wranglerDatabases, se
 function writeFilteredProvidersToml(parsedProviders, selectedNames) {
   const selectedSet = new Set(selectedNames);
   const lines = [];
-  if (parsedProviders.budgetProvider) {
-    lines.push(`budget_provider = ${JSON.stringify(parsedProviders.budgetProvider)}`);
+  for (const account of parsedProviders.accounts) {
+    lines.push("[[accounts]]");
+    lines.push(`name = ${JSON.stringify(account.name)}`);
+    if (account.budgetProvider) {
+      lines.push(`budget_provider = ${JSON.stringify(account.budgetProvider)}`);
+    }
+    if (Number.isInteger(account.dailyWriteLimit) && account.dailyWriteLimit > 0) {
+      lines.push(`daily_write_limit = ${account.dailyWriteLimit}`);
+    }
+    if (Number.isInteger(account.maxDatabases) && account.maxDatabases > 0) {
+      lines.push(`max_databases = ${account.maxDatabases}`);
+    }
+    if (account.workerUrl) {
+      lines.push(`worker_url = ${JSON.stringify(account.workerUrl)}`);
+    }
     lines.push("");
   }
   for (const provider of parsedProviders.providers) {
     lines.push("[[providers]]");
     lines.push(`name = ${JSON.stringify(provider.name)}`);
+    lines.push(`account = ${JSON.stringify(provider.account)}`);
     lines.push(`is_active = ${selectedSet.has(provider.name) ? "true" : "false"}`);
     lines.push(`static_url = ${JSON.stringify(provider.staticUrl)}`);
     lines.push(`static_provider = ${JSON.stringify(provider.staticProvider)}`);
@@ -367,9 +482,16 @@ export function resolveSelectedBindings(parsedProviders, wranglerDatabases, sele
     return null;
   }
   const selectedSet = new Set(selectedProviders);
+  const selectedAccounts = new Set();
+  for (const provider of parsedProviders.providers) {
+    if (selectedSet.has(provider.name)) {
+      selectedAccounts.add(provider.account);
+    }
+  }
+  const requiredBudgetKeys = requiredBudgetKeysForAccounts(parsedProviders.accounts, selectedAccounts);
   const requiredIds = new Set();
   for (const provider of parsedProviders.providers) {
-    if ((selectedSet.has(provider.name) || provider.name === parsedProviders.budgetProvider) && provider.databaseId) {
+    if ((selectedSet.has(provider.name) || requiredBudgetKeys.has(`${provider.account}:${provider.name}`)) && provider.databaseId) {
       requiredIds.add(provider.databaseId);
     }
   }
@@ -563,12 +685,20 @@ async function runCli() {
     applyLocalD1Migrations({ configPath: options.configPath, persistDir: options.persistDir, bindings: selectedBindings });
   }
 
+  const accountByDatabaseId = new Map();
+  for (const provider of parsedProviders.providers) {
+    if (provider.databaseId && provider.account) {
+      accountByDatabaseId.set(provider.databaseId, localAccountIdFor(provider.account));
+    }
+  }
+
   const port = options.port ?? (options.serveOnly ? 8799 : 0);
   const bridge = await startLocalD1Bridge({
     configPath: options.configPath,
     persistDir: options.persistDir,
     port,
     logQueries: options.logQueries,
+    accountByDatabaseId,
   });
   console.log(`[local-d1] Bridge listening on ${bridge.baseUrl} (persist: ${options.persistDir})`);
 
@@ -579,11 +709,21 @@ async function runCli() {
   const filteredProviders = selectedProviders ? writeFilteredProvidersToml(parsedProviders, selectedProviders) : null;
   const effectiveProvidersPath = filteredProviders ? filteredProviders.path : options.providersPath;
 
+  const accountEnvPairs = {};
+  for (const account of parsedProviders.accounts) {
+    const suffix = accountEnvSuffix(account.name);
+    accountEnvPairs[`CLOUDFLARE_ACCOUNT_ID_${suffix}`] = localAccountIdFor(account.name);
+    accountEnvPairs[`CLOUDFLARE_API_TOKEN_${suffix}`] = `local-token-${account.name}`;
+  }
+  if (parsedProviders.accounts.length === 1) {
+    accountEnvPairs.CLOUDFLARE_ACCOUNT_ID = localAccountIdFor(parsedProviders.accounts[0].name);
+    accountEnvPairs.CLOUDFLARE_API_TOKEN = `local-token-${parsedProviders.accounts[0].name}`;
+  }
+
   if (options.serveOnly) {
     const envOverrides = [
       `D1_API_BASE_URL=${bridge.baseUrl}`,
-      "CLOUDFLARE_ACCOUNT_ID=local-account",
-      "CLOUDFLARE_API_TOKEN=local-token",
+      ...Object.entries(accountEnvPairs).map(([key, value]) => `${key}=${value}`),
     ];
     if (effectiveProvidersPath) {
       envOverrides.push(`PROVIDERS_CONFIG=${JSON.stringify(effectiveProvidersPath)}`);
@@ -610,8 +750,7 @@ async function runCli() {
   const childEnv = {
     ...dotenvDefaults,
     ...process.env,
-    CLOUDFLARE_ACCOUNT_ID: "local-account",
-    CLOUDFLARE_API_TOKEN: "local-token",
+    ...accountEnvPairs,
     D1_API_BASE_URL: bridge.baseUrl,
   };
   if (effectiveProvidersPath) {

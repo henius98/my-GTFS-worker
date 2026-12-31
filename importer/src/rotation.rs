@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 struct DatabaseRotationRecord {
   provider_name: String,
+  account_name: String,
   retired_database_id: String,
   retired_database_name: String,
   new_database_id: String,
@@ -24,8 +25,8 @@ pub(crate) struct DatabaseRotator {
 }
 
 impl DatabaseRotator {
-  pub(crate) fn new(d1_client: D1Client, providers_path: impl Into<PathBuf>, threshold_bytes: u64, max_databases: usize) -> Self {
-    Self { d1_client, providers_path: providers_path.into(), database_rotation_lock: Arc::new(tokio::sync::Mutex::new(())), threshold_bytes, max_databases }
+  pub(crate) fn new(d1_client: D1Client, providers_path: impl Into<PathBuf>, database_rotation_lock: Arc<tokio::sync::Mutex<()>>, threshold_bytes: u64, max_databases: usize) -> Self {
+    Self { d1_client, providers_path: providers_path.into(), database_rotation_lock, threshold_bytes, max_databases }
   }
 
   pub(crate) async fn rotate_if_needed(&self, provider: &mut ProviderConfig) -> Result<(), ProcessorError> {
@@ -45,8 +46,8 @@ impl DatabaseRotator {
     let database_limit = u64::try_from(self.max_databases).unwrap_or(u64::MAX);
     if database_count >= database_limit {
       return Err(ProcessorError::Rotation(format!(
-        "Database rotation requires a new D1 database, but the account already has {database_count}/{}. Archive and delete an obsolete database before retrying.",
-        self.max_databases
+        "Database rotation requires a new D1 database, but account '{}' already has {database_count}/{}. Archive and delete an obsolete database before retrying.",
+        provider.account, self.max_databases
       )));
     }
 
@@ -72,6 +73,7 @@ impl DatabaseRotator {
       let path = self.providers_path.clone();
       let record = DatabaseRotationRecord {
         provider_name: provider.name.clone(),
+        account_name: provider.account.clone(),
         retired_database_id: provider.database_id.clone(),
         retired_database_name: database.name,
         new_database_id: new_uuid.clone(),
@@ -119,6 +121,7 @@ fn persist_database_rotation(path: &Path, record: DatabaseRotationRecord) -> Res
   if !already_recorded {
     let mut retired = toml_edit::Table::new();
     retired["provider"] = toml_edit::value(record.provider_name);
+    retired["account"] = toml_edit::value(record.account_name);
     retired["name"] = toml_edit::value(record.retired_database_name);
     retired["database_id"] = toml_edit::value(record.retired_database_id);
     retired["retired_at"] = toml_edit::value(record.retired_at);

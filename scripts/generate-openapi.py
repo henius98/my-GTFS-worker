@@ -80,23 +80,41 @@ def parse_schema_tables(schema_path: Path) -> list[str]:
   return sorted(tables)
 
 
-def load_provider_lists() -> tuple[list[str], list[str], list[str]]:
+def load_provider_lists() -> tuple[list[str], list[str], list[str], list[dict[str, str]], dict[str, str]]:
   with (ROOT / "providers.toml").open("rb") as f:
     data = tomllib.load(f)
+  raw_accounts = data.get("accounts", [])
+  if not raw_accounts:
+    raise ValueError("providers.toml must define at least one [[accounts]] entry")
+  accounts: list[dict[str, str]] = []
+  account_names: set[str] = set()
+  for entry in raw_accounts:
+    name = str(entry.get("name", "")).strip()
+    if not name:
+      raise ValueError("Each [[accounts]] entry in providers.toml must define a non-empty name")
+    account_names.add(name)
+    accounts.append({"name": name, "worker_url": str(entry.get("worker_url", "")).strip()})
   active: list[str] = []
   manual: list[str] = []
   map_departure_times: list[str] = []
+  provider_accounts: dict[str, str] = {}
   for is_manual, entries in ((False, data.get("providers", [])), (True, data.get("manual_providers", []))):
     for entry in entries:
-      name = entry.get("name")
-      if not name or entry.get("is_active") is False:
+      name = str(entry.get("name", "")).strip()
+      account = str(entry.get("account", "")).strip()
+      if not name:
+        raise ValueError("Every provider entry in providers.toml must define a non-empty name")
+      if account not in account_names:
+        raise ValueError(f"Provider '{name}' references missing or unknown account '{account}' in providers.toml")
+      if entry.get("is_active") is False:
         continue
       active.append(name)
+      provider_accounts[name] = account
       if is_manual:
         manual.append(name)
       if entry.get("map_departure_times") is True:
         map_departure_times.append(name)
-  return active, manual, map_departure_times
+  return active, manual, map_departure_times, accounts, provider_accounts
 
 
 def load_workspace_version() -> str:
@@ -142,7 +160,7 @@ def load_provider_tables(providers: list[str]) -> dict[str, list[str]]:
 
 def build_openapi_spec() -> dict[str, Any]:
   version = load_workspace_version()
-  providers, manual_providers, map_departure_times_providers = load_provider_lists()
+  providers, manual_providers, map_departure_times_providers, accounts, provider_accounts = load_provider_lists()
   departure_times_providers_text = ", ".join(f"`{provider}`" for provider in map_departure_times_providers)
   provider_tables = load_provider_tables(providers)
   busyness_providers = [provider for provider, tables in provider_tables.items() if "station_busyness" in tables or "segment_busyness" in tables]
@@ -158,14 +176,50 @@ def build_openapi_spec() -> dict[str, Any]:
   schedule_max_bytes = int(worker_vars["WORKER_SCHEDULE_MAX_BYTES"])
   schedule_max_rows = int(worker_vars["WORKER_SCHEDULE_MAX_ROWS"])
 
-  prod_url = load_bruno_base_url(
+  fallback_prod_url = load_bruno_base_url(
     ROOT / "bruno" / "environments" / "Production.bru",
-    "https://my-gtfs-worker.98heniyschen.workers.dev",
+    "https://my-gtfs-worker.henius98.workers.dev",
   )
   local_url = load_bruno_base_url(
     ROOT / "bruno" / "environments" / "Local.bru",
     "http://localhost:8787",
   )
+
+  servers: list[dict[str, str]] = []
+  seen_urls: set[str] = set()
+  for account in accounts:
+    account_name = account["name"]
+    account_providers = [p for p in providers if provider_accounts.get(p) == account_name]
+    if len(accounts) == 1:
+      url = account["worker_url"] or fallback_prod_url
+    else:
+      url = account["worker_url"] or f"https://my-gtfs-worker.<account-{account_name}-subdomain>.workers.dev"
+    if not url or url in seen_urls:
+      continue
+    seen_urls.add(url)
+    if len(accounts) == 1:
+      desc = "Production Cloudflare Worker"
+    elif account_providers:
+      desc = f"Production Cloudflare Worker (Account {account_name}: {', '.join(account_providers)})"
+    else:
+      desc = f"Production Cloudflare Worker (Account {account_name})"
+    servers.append({"url": url, "description": desc})
+  if not servers:
+    servers.append({"url": fallback_prod_url, "description": "Production Cloudflare Worker"})
+  servers.append({"url": local_url, "description": "Local Wrangler dev server"})
+
+  account_routing_notes = ""
+  if len(accounts) > 1:
+    lines = []
+    for account in accounts:
+      account_name = account["name"]
+      account_providers = [p for p in providers if provider_accounts.get(p) == account_name]
+      if not account_providers:
+        continue
+      url_note = f" (`{account['worker_url']}`)" if account["worker_url"] else ""
+      lines.append(f"- Account `{account_name}`{url_note}: {', '.join(f'`{p}`' for p in account_providers)}")
+    if lines:
+      account_routing_notes = "\n\n**Multi-account deployment**:\n" + "\n".join(lines)
 
   table_availability_lines = "\n".join(
     f"- `{provider}`: {', '.join(f'`{t}`' for t in tables)}"
@@ -194,12 +248,10 @@ def build_openapi_spec() -> dict[str, Any]:
         "and `Access-Control-Allow-Headers: Content-Type, Authorization, X-Admin-Key`.\n\n"
         "**Rate limits**: Exceeding the Cloudflare D1 daily row read limit returns `429 Too Many Requests` "
         "with a JSON `ErrorResponse` body."
+        f"{account_routing_notes}"
       ),
     },
-    "servers": [
-      {"url": prod_url, "description": "Production Cloudflare Worker"},
-      {"url": local_url, "description": "Local Wrangler dev server"},
-    ],
+    "servers": servers,
     "tags": [
       {"name": "Health", "description": "Worker liveness endpoint."},
       {"name": "Status", "description": "GTFS import progress per provider."},

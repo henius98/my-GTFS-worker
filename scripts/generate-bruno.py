@@ -2,6 +2,7 @@
 """Generate Bruno status and original GTFS requests from providers.toml (Python 3.11+)."""
 
 from pathlib import Path
+import re
 import tomllib
 
 
@@ -87,11 +88,105 @@ def make_unzip_post_response_script(provider_name: str) -> str:
 """
 
 
+def account_base_url_var(account_name: str, multi_account: bool) -> str:
+  if not multi_account or not account_name:
+    return "baseUrl"
+  suffix = account_name.replace("-", "_")
+  return f"baseUrl_{suffix}"
+
+
+def _extract_preserved_env_lines(env_path: Path) -> list[str]:
+  if not env_path.exists():
+    return []
+  preserved: list[str] = []
+  in_vars = False
+  for line in env_path.read_text(encoding="utf-8").splitlines():
+    stripped = line.strip()
+    if stripped == "vars {":
+      in_vars = True
+      continue
+    if in_vars and stripped == "}":
+      in_vars = False
+      continue
+    if in_vars and stripped and not re.match(r"^baseUrl(?:_[A-Za-z0-9_]+)?\s*:", stripped):
+      preserved.append(line)
+  return preserved
+
+
+def sync_bruno_environments(accounts: list[dict]) -> None:
+  env_dir = ROOT / "bruno" / "environments"
+  env_dir.mkdir(parents=True, exist_ok=True)
+  multi_account = len(accounts) > 1
+
+  local_path = env_dir / "Local.bru"
+  local_lines = ["vars {", "  baseUrl: http://localhost:8787"]
+  if multi_account:
+    for account in accounts:
+      var_name = account_base_url_var(account["name"], True)
+      local_lines.append(f"  {var_name}: http://localhost:8787")
+  local_lines.extend(_extract_preserved_env_lines(local_path))
+  local_lines.append("}")
+  local_path.write_text("\n".join(local_lines) + "\n", encoding="utf-8")
+
+  prod_path = env_dir / "Production.bru"
+  primary_url = next((a.get("worker_url", "").strip() for a in accounts if a.get("worker_url", "").strip()), "https://my-gtfs-worker.henius98.workers.dev")
+  prod_lines = ["vars {", f"  baseUrl: {primary_url}"]
+  if multi_account:
+    for account in accounts:
+      name = account["name"]
+      var_name = account_base_url_var(name, True)
+      url = account.get("worker_url", "").strip() or f"https://my-gtfs-worker.<account-{name}-subdomain>.workers.dev"
+      prod_lines.append(f"  {var_name}: {url}")
+  prod_lines.extend(_extract_preserved_env_lines(prod_path))
+  prod_lines.append("}")
+  prod_path.write_text("\n".join(prod_lines) + "\n", encoding="utf-8")
+
+
+def sync_provider_scoped_bruno_folders(provider_accounts: dict[str, str], multi_account: bool) -> None:
+  url_pattern = re.compile(r"^(\s*url:\s*)\{\{baseUrl(?:_[A-Za-z0-9_]+)?\}\}/([^/\s]+)(/.*)?$", re.MULTILINE)
+  for folder_name in ("Busyness", "Route Adjustments"):
+    folder = ROOT / "bruno" / folder_name
+    if not folder.is_dir():
+      continue
+    for bru_file in sorted(folder.glob("*.bru")):
+      if bru_file.name == "folder.bru":
+        continue
+      content = bru_file.read_text(encoding="utf-8")
+      def _replace(match: re.Match[str]) -> str:
+        prefix, provider, rest = match.group(1), match.group(2), match.group(3) or ""
+        account = provider_accounts.get(provider)
+        if not account:
+          return match.group(0)
+        var_name = account_base_url_var(account, multi_account)
+        return f"{prefix}{{{{{var_name}}}}}/{provider}{rest}"
+      updated = url_pattern.sub(_replace, content)
+      if updated != content:
+        bru_file.write_text(updated, encoding="utf-8")
+
+
 def main():
   with (ROOT / "providers.toml").open("rb") as source:
     config = tomllib.load(source)
+  accounts = config.get("accounts", [])
+  if not accounts:
+    raise ValueError("providers.toml must define at least one [[accounts]] entry")
+  account_names = {str(a.get("name", "")).strip() for a in accounts if str(a.get("name", "")).strip()}
+  if len(account_names) != len(accounts):
+    raise ValueError("Every [[accounts]] entry in providers.toml must define a unique non-empty name")
+  multi_account = len(accounts) > 1
+  sync_bruno_environments(accounts)
   providers = config.get("providers", [])
   manual_providers = config.get("manual_providers", [])
+  provider_accounts: dict[str, str] = {}
+  for entry in providers + manual_providers:
+    entry_name = str(entry.get("name", "")).strip()
+    entry_account = str(entry.get("account", "")).strip()
+    if not entry_name:
+      raise ValueError("Every provider entry in providers.toml must define a non-empty name")
+    if entry_account not in account_names:
+      raise ValueError(f"Provider '{entry_name}' references missing or unknown account '{entry_account}' in providers.toml")
+    provider_accounts[entry_name] = entry_account
+  sync_provider_scoped_bruno_folders(provider_accounts, multi_account)
 
   STATUS_OUTPUT.mkdir(parents=True, exist_ok=True)
   ORIGINAL_OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -119,6 +214,8 @@ def main():
     name = provider.get("name")
     if not name or provider.get("is_active") is False:
       continue
+    account = str(provider.get("account", "")).strip()
+    base_url_var = account_base_url_var(account, multi_account)
 
     # Status request
     status_request = STATUS_OUTPUT / f"{name}.bru"
@@ -131,7 +228,7 @@ def main():
 }}
 
 get {{
-  url: {{{{baseUrl}}}}/{name}/status
+  url: {{{{{base_url_var}}}}}/{name}/status
   body: none
   auth: none
 }}
@@ -164,7 +261,7 @@ docs {{
 }}
 
 put {{
-  url: {{{{baseUrl}}}}/{name}/schedule
+  url: {{{{{base_url_var}}}}}/{name}/schedule
   body: json
   auth: none
 }}

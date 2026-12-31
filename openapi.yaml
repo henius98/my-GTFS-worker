@@ -809,12 +809,12 @@ components:
       description: |-
         Table compiled into the provider's D1 schema (matched case-insensitively).
         Available tables per provider:
-        - `mybas-johor`: `0_dataset_versions`, `0_import_progress`, `agency`, `areas`, `calendar`, `fare_leg_rules`, `fare_media`, `fare_products`, `rider_categories`, `routes`, `shapes`, `stop_areas`, `stop_times`, `stops`, `trips`
+        - `mybas-johor`: `0_daily_import_budget`, `0_dataset_versions`, `0_import_progress`, `agency`, `areas`, `calendar`, `fare_leg_rules`, `fare_media`, `fare_products`, `rider_categories`, `routes`, `shapes`, `stop_areas`, `stop_times`, `stops`, `trips`
         - `ktmb`: `0_daily_import_budget`, `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `calendar_dates`, `routes`, `stop_times`, `stops`, `trips`
-        - `rapid-bus-mrtfeeder`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `calendar_dates`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
-        - `rapid-rail-kl`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `frequencies`, `route_time_adjustments`, `routes`, `segment_busyness`, `shapes`, `station_busyness`, `stop_times`, `stops`, `trips`
-        - `rapid-bus-kl`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `frequencies`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
-        - `rapid-bus-penang`: `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
+        - `rapid-bus-mrtfeeder`: `0_daily_import_budget`, `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `calendar_dates`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
+        - `rapid-rail-kl`: `0_daily_import_budget`, `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `frequencies`, `route_time_adjustments`, `routes`, `segment_busyness`, `shapes`, `station_busyness`, `stop_times`, `stops`, `trips`
+        - `rapid-bus-kl`: `0_daily_import_budget`, `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `frequencies`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
+        - `rapid-bus-penang`: `0_daily_import_budget`, `0_dataset_versions`, `0_import_progress`, `agency`, `calendar`, `routes`, `shapes`, `stop_times`, `stops`, `trips`
         - `intercity-bus`: `0_dataset_versions`, `0_import_progress`, `departures`, `operators`, `route_stops`, `routes`, `stops`
       schema:
         type: string

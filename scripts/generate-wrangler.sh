@@ -1,9 +1,35 @@
 #!/bin/bash
-# generate-wrangler.sh — Generates wrangler.toml from providers.toml
+# generate-wrangler.sh — Generates wrangler.toml (or a per-account Wrangler config) from providers.toml
 set -euo pipefail
 
 PROVIDERS_FILE="providers.toml"
 OUTPUT_FILE="wrangler.toml"
+TARGET_ACCOUNT=""
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --providers)
+            PROVIDERS_FILE="$2"
+            shift 2
+            ;;
+        --account)
+            TARGET_ACCOUNT="$2"
+            shift 2
+            ;;
+        --output)
+            OUTPUT_FILE="$2"
+            shift 2
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--providers <providers.toml>] [--account <name>] [--output <wrangler.toml>]"
+            exit 0
+            ;;
+        *)
+            echo "❌ Error: Unknown argument '$1'."
+            exit 1
+            ;;
+    esac
+done
 
 # ── Pre-flight Checks ────────────────────────────────────────────────────────
 if [ ! -f "$PROVIDERS_FILE" ]; then
@@ -17,9 +43,13 @@ if ! command -v python3 &> /dev/null; then
 fi
 
 # ── Generate wrangler.toml using Python ──────────────────────────────────────
-echo "→ Parsing $PROVIDERS_FILE and generating $OUTPUT_FILE..."
+if [ -n "$TARGET_ACCOUNT" ]; then
+    echo "→ Parsing $PROVIDERS_FILE for account '$TARGET_ACCOUNT' and generating $OUTPUT_FILE..."
+else
+    echo "→ Parsing $PROVIDERS_FILE and generating $OUTPUT_FILE..."
+fi
 
-python3 - << 'EOF'
+python3 - "$PROVIDERS_FILE" "$OUTPUT_FILE" "$TARGET_ACCOUNT" << 'EOF'
 import sys
 
 try:
@@ -31,8 +61,9 @@ except ImportError:
         print("❌ Error: Python 3.11+ or 'tomli' package is required.")
         sys.exit(1)
 
-PROVIDERS_FILE = "providers.toml"
-OUTPUT_FILE = "wrangler.toml"
+PROVIDERS_FILE = sys.argv[1]
+OUTPUT_FILE = sys.argv[2]
+TARGET_ACCOUNT = sys.argv[3].strip()
 
 try:
     with open(PROVIDERS_FILE, "rb") as f:
@@ -41,8 +72,64 @@ except Exception as e:
     print(f"❌ Error reading {PROVIDERS_FILE}: {e}")
     sys.exit(1)
 
-header = """# AUTO-GENERATED from providers.toml — do not edit directly.
+accounts = providers_data.get("accounts", [])
+if not accounts:
+    print(f"❌ Error: {PROVIDERS_FILE} must define at least one [[accounts]] entry.")
+    sys.exit(1)
+
+account_names = []
+env_suffixes = set()
+for account in accounts:
+    acc_name = str(account.get("name", "")).strip()
+    if not acc_name or not all(ch.isalnum() or ch in "_-" for ch in acc_name):
+        print(f"❌ Error: Invalid account name '{acc_name}' in {PROVIDERS_FILE}.")
+        sys.exit(1)
+    if acc_name in account_names:
+        print(f"❌ Error: Duplicate account name '{acc_name}' in {PROVIDERS_FILE}.")
+        sys.exit(1)
+    suffix = acc_name.upper().replace("-", "_")
+    if suffix in env_suffixes:
+        print(f"❌ Error: Account '{acc_name}' collides on env suffix '{suffix}' in {PROVIDERS_FILE}.")
+        sys.exit(1)
+    account_names.append(acc_name)
+    env_suffixes.add(suffix)
+
+providers = providers_data.get("providers", [])
+manual_providers = providers_data.get("manual_providers", [])
+for entry in providers + manual_providers:
+    entry_name = str(entry.get("name", "")).strip()
+    entry_account = str(entry.get("account", "")).strip()
+    if not entry_name:
+        print(f"❌ Error: Every provider entry in {PROVIDERS_FILE} must define a non-empty name.")
+        sys.exit(1)
+    if entry_account not in account_names:
+        print(f"❌ Error: Provider '{entry_name}' references missing or unknown account '{entry_account}' in {PROVIDERS_FILE}.")
+        sys.exit(1)
+
+for account in accounts:
+    acc_name = str(account.get("name", "")).strip()
+    owned = [p.get("name") for p in providers if str(p.get("account", "")).strip() == acc_name]
+    budget_provider = str(account.get("budget_provider", "")).strip()
+    if owned and not budget_provider:
+        print(f"❌ Error: Account '{acc_name}' must define budget_provider because it owns [[providers]] entries.")
+        sys.exit(1)
+    if budget_provider and budget_provider not in owned:
+        print(f"❌ Error: Account '{acc_name}' budget_provider '{budget_provider}' must name a [[providers]] entry assigned to account '{acc_name}'.")
+        sys.exit(1)
+
+if TARGET_ACCOUNT and TARGET_ACCOUNT not in account_names:
+    print(f"❌ Error: Account '{TARGET_ACCOUNT}' not found in {PROVIDERS_FILE} (configured: {', '.join(account_names)}).")
+    sys.exit(1)
+
+scope_note = (
+    f"# Scoped to Cloudflare account '{TARGET_ACCOUNT}' for remote deployment/migrations."
+    if TARGET_ACCOUNT
+    else "# Unified local dev configuration containing all active providers across accounts."
+)
+
+header = f"""# AUTO-GENERATED from providers.toml — do not edit directly.
 # Regenerate with: ./scripts/generate-wrangler.sh
+{scope_note}
 
 name = "my-gtfs-worker"
 main = "worker/build/index.js"
@@ -84,19 +171,23 @@ WORKER_SCHEDULE_MAX_ROWS = "5000"                 # Maximum expanded GTFS rows a
 
 environments_count = 0
 
-with open(OUTPUT_FILE, "w") as out:
+with open(OUTPUT_FILE, "w", encoding="utf-8") as out:
     out.write(header)
 
-    for provider in providers_data.get("providers", []) + providers_data.get("manual_providers", []):
+    for provider in providers + manual_providers:
         name = provider.get("name")
         if not name or provider.get("is_active") is False:
+            continue
+
+        account = str(provider.get("account", "")).strip()
+        if TARGET_ACCOUNT and account != TARGET_ACCOUNT:
             continue
 
         db_id = provider.get("database_id", "")
         binding_name = f"DB_{name.upper().replace('-', '_')}"
 
         env_block = f"""
-# ── {name} ─────────────────────────────────────────────────────────────
+# ── {name} (account: {account}) ─────────────────────────────────────────────
 [[d1_databases]]
 binding = "{binding_name}"
 database_id = "{db_id}"
@@ -105,5 +196,6 @@ migrations_dir = "migrations/{name}"
         out.write(env_block)
         environments_count += 1
 
-print(f"✅ Generated {OUTPUT_FILE} from {PROVIDERS_FILE} ({environments_count} databases).")
+scope_suffix = f" for account '{TARGET_ACCOUNT}'" if TARGET_ACCOUNT else ""
+print(f"✅ Generated {OUTPUT_FILE} from {PROVIDERS_FILE}{scope_suffix} ({environments_count} databases).")
 EOF

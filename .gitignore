@@ -2,6 +2,7 @@ target/
 build/
 node_modules/
 .wrangler/
+.wrangler-account-*.toml
 .env
 __pycache__/
 backups*/

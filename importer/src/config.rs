@@ -1,9 +1,10 @@
 use crate::budget::{LEDGER_WRITE_RESERVE, METADATA_WRITE_RESERVE};
 use serde::Deserialize;
-use std::{env, fs, path::Path, time::Duration};
+use std::{collections::BTreeSet, env, fs, path::Path, time::Duration};
 use thiserror::Error;
 
 const D1_MAX_VALUE_BYTES: u64 = 2_000_000;
+const D1_MAX_DATABASES_UPPER_BOUND: usize = 50_000;
 const DEFAULT_D1_DATABASE_CONCURRENCY_LIMIT: usize = 4;
 
 #[derive(Error, Debug)]
@@ -16,15 +17,51 @@ pub enum ConfigError {
   TomlEdit(#[from] toml_edit::TomlError),
   #[error("missing required environment variable {name}")]
   MissingEnvironment { name: &'static str },
+  #[error("missing required environment variable {variable} for account {account:?}")]
+  MissingAccountEnvironment { account: String, variable: String },
   #[error("invalid {name}={value:?}: {requirement}")]
   InvalidEnvironment { name: &'static str, value: String, requirement: &'static str },
   #[error("invalid providers configuration: {0}")]
   InvalidProviders(String),
 }
 
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct AccountConfig {
+  pub name: String,
+  #[serde(default)]
+  pub budget_provider: Option<String>,
+  #[serde(default)]
+  pub daily_write_limit: Option<u64>,
+  #[serde(default)]
+  pub max_databases: Option<usize>,
+  #[serde(default)]
+  pub worker_url: Option<String>,
+}
+
+impl AccountConfig {
+  pub fn env_suffix(&self) -> String {
+    self.name.to_ascii_uppercase().replace('-', "_")
+  }
+
+  pub fn effective_daily_write_limit(&self, runtime: &RuntimeConfig) -> u64 {
+    self.daily_write_limit.unwrap_or(runtime.d1_daily_write_limit)
+  }
+
+  pub fn effective_max_databases(&self, runtime: &RuntimeConfig) -> usize {
+    self.max_databases.unwrap_or(runtime.d1_max_databases)
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountCredentials {
+  pub account_id: String,
+  pub api_token: String,
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct ProviderConfig {
   pub name: String,
+  pub account: String,
   #[serde(default)]
   pub is_active: bool,
   pub static_url: String,
@@ -35,26 +72,147 @@ pub struct ProviderConfig {
 }
 
 #[derive(Deserialize, Debug, Clone)]
+pub struct ManualProviderConfig {
+  pub name: String,
+  pub account: String,
+  #[serde(default)]
+  pub is_active: bool,
+  #[serde(default)]
+  pub database_id: String,
+}
+
+#[derive(Deserialize, Debug, Clone)]
 pub struct ProvidersToml {
-  pub budget_provider: String,
+  pub accounts: Vec<AccountConfig>,
+  #[serde(default)]
   pub providers: Vec<ProviderConfig>,
+  #[serde(default)]
+  pub manual_providers: Vec<ManualProviderConfig>,
 }
 
 impl ProvidersToml {
-  pub fn budget_database(&self) -> Result<&ProviderConfig, ConfigError> {
+  pub fn validate(&self) -> Result<(), ConfigError> {
+    if self.accounts.is_empty() {
+      return Err(ConfigError::InvalidProviders("at least one [[accounts]] entry must be configured".to_owned()));
+    }
+
+    let mut account_names = BTreeSet::new();
+    let mut env_suffixes = BTreeSet::new();
+    for account in &self.accounts {
+      if account.name.is_empty() || !account.name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+        return Err(ConfigError::InvalidProviders(format!("account name {:?} must be non-empty and contain only ASCII letters, digits, '-' or '_'", account.name)));
+      }
+      if !account_names.insert(account.name.as_str()) {
+        return Err(ConfigError::InvalidProviders(format!("duplicate account name {:?}", account.name)));
+      }
+      let suffix = account.env_suffix();
+      if !env_suffixes.insert(suffix.clone()) {
+        return Err(ConfigError::InvalidProviders(format!("account {:?} collides with another account on env suffix {suffix}", account.name)));
+      }
+      if let Some(limit) = account.daily_write_limit
+        && METADATA_WRITE_RESERVE + LEDGER_WRITE_RESERVE >= limit
+      {
+        return Err(ConfigError::InvalidProviders(format!("account {:?} daily_write_limit={limit} must leave capacity above metadata and ledger reserves", account.name)));
+      }
+      if let Some(max_databases) = account.max_databases
+        && (max_databases == 0 || max_databases > D1_MAX_DATABASES_UPPER_BOUND)
+      {
+        return Err(ConfigError::InvalidProviders(format!("account {:?} max_databases={max_databases} must be between 1 and {D1_MAX_DATABASES_UPPER_BOUND}", account.name)));
+      }
+    }
+
+    let mut provider_names = BTreeSet::new();
+    let mut validate_entry = |kind: &str, name: &str, account: &str| -> Result<(), ConfigError> {
+      if name.trim().is_empty() {
+        return Err(ConfigError::InvalidProviders(format!("{kind} name must not be empty")));
+      }
+      if !provider_names.insert(name.to_owned()) {
+        return Err(ConfigError::InvalidProviders(format!("duplicate provider name {name:?}")));
+      }
+      if !account_names.contains(account) {
+        return Err(ConfigError::InvalidProviders(format!("{kind} {name:?} references unknown account {account:?}")));
+      }
+      Ok(())
+    };
+    for provider in &self.providers {
+      validate_entry("provider", &provider.name, &provider.account)?;
+    }
+    for manual in &self.manual_providers {
+      validate_entry("manual provider", &manual.name, &manual.account)?;
+    }
+
+    for account in &self.accounts {
+      let has_providers = self.providers.iter().any(|provider| provider.account == account.name);
+      match account.budget_provider.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some(budget_provider) => {
+          let matches_account_provider = self.providers.iter().any(|provider| provider.account == account.name && provider.name == budget_provider);
+          if !matches_account_provider {
+            return Err(ConfigError::InvalidProviders(format!(
+              "account {:?} budget_provider {:?} must name a [[providers]] entry assigned to account {:?}",
+              account.name, budget_provider, account.name
+            )));
+          }
+        }
+        None if has_providers => {
+          return Err(ConfigError::InvalidProviders(format!("account {:?} must define budget_provider because it owns [[providers]] entries", account.name)));
+        }
+        None => {}
+      }
+    }
+
+    Ok(())
+  }
+
+  pub fn account(&self, account_name: &str) -> Result<&AccountConfig, ConfigError> {
+    self.accounts.iter().find(|account| account.name == account_name).ok_or_else(|| ConfigError::InvalidProviders(format!("unknown account {account_name:?}")))
+  }
+
+  pub fn budget_database(&self, account_name: &str) -> Result<&ProviderConfig, ConfigError> {
+    let account = self.account(account_name)?;
+    let budget_provider = account
+      .budget_provider
+      .as_deref()
+      .map(str::trim)
+      .filter(|value| !value.is_empty())
+      .ok_or_else(|| ConfigError::InvalidProviders(format!("account {account_name:?} must configure budget_provider")))?;
     self
       .providers
       .iter()
-      .find(|provider| provider.name == self.budget_provider)
+      .find(|provider| provider.account == account_name && provider.name == budget_provider)
       .filter(|provider| !provider.database_id.is_empty())
-      .ok_or_else(|| ConfigError::InvalidProviders("budget_provider must name a configured provider with a database_id".to_owned()))
+      .ok_or_else(|| ConfigError::InvalidProviders(format!("account {account_name:?} budget_provider {budget_provider:?} must name a configured provider in that account with a database_id")))
+  }
+
+  pub fn active_accounts(&self) -> Vec<&AccountConfig> {
+    self.accounts.iter().filter(|account| self.providers.iter().any(|provider| provider.account == account.name && provider.is_active && !provider.database_id.is_empty())).collect()
+  }
+
+  pub fn resolve_account_credentials(&self, account_name: &str) -> Result<AccountCredentials, ConfigError> {
+    self.resolve_account_credentials_from_lookup(account_name, |name| env::var(name).ok())
+  }
+
+  pub fn resolve_account_credentials_from_lookup(&self, account_name: &str, mut lookup: impl FnMut(&str) -> Option<String>) -> Result<AccountCredentials, ConfigError> {
+    let account = self.account(account_name)?;
+    let suffix = account.env_suffix();
+    let allow_unprefixed_fallback = self.accounts.len() == 1;
+
+    let mut resolve_secret = |base_name: &str| -> Result<String, ConfigError> {
+      let prefixed = format!("{base_name}_{suffix}");
+      optional_env(&mut lookup, &prefixed)
+        .or_else(|| allow_unprefixed_fallback.then(|| optional_env(&mut lookup, base_name)).flatten())
+        .ok_or_else(|| ConfigError::MissingAccountEnvironment { account: account.name.clone(), variable: if allow_unprefixed_fallback { format!("{prefixed} (or {base_name})") } else { prefixed } })
+    };
+
+    let account_id = resolve_secret("CLOUDFLARE_ACCOUNT_ID")?;
+    let api_token = resolve_secret("CLOUDFLARE_API_TOKEN")?;
+    Ok(AccountCredentials { account_id, api_token })
   }
 }
 
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
   pub csv_concurrency_limit: usize,
-  pub d1_global_concurrency_limit: usize,
+  pub d1_account_concurrency_limit: usize,
   pub d1_database_concurrency_limit: usize,
   pub d1_max_databases: usize,
   pub query_statement_batch_size: usize,
@@ -82,16 +240,16 @@ impl RuntimeConfig {
   }
 
   fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Result<Self, ConfigError> {
-    let d1_global_concurrency_limit = bounded_usize(&mut lookup, "D1_CONCURRENCY_LIMIT", 64)?;
-    let csv_concurrency_limit = d1_global_concurrency_limit.saturating_mul(2);
+    let d1_account_concurrency_limit = bounded_usize(&mut lookup, "D1_CONCURRENCY_LIMIT", 64)?;
+    let csv_concurrency_limit = d1_account_concurrency_limit.saturating_mul(2);
     let d1_database_concurrency_limit = match optional_bounded_usize(&mut lookup, "D1_DATABASE_CONCURRENCY_LIMIT", 64)? {
-      Some(limit) if limit > d1_global_concurrency_limit => {
+      Some(limit) if limit > d1_account_concurrency_limit => {
         return Err(ConfigError::InvalidEnvironment { name: "D1_DATABASE_CONCURRENCY_LIMIT", value: limit.to_string(), requirement: "must not exceed D1_CONCURRENCY_LIMIT" });
       }
       Some(limit) => limit,
-      None => d1_global_concurrency_limit.min(DEFAULT_D1_DATABASE_CONCURRENCY_LIMIT),
+      None => d1_account_concurrency_limit.min(DEFAULT_D1_DATABASE_CONCURRENCY_LIMIT),
     };
-    let d1_max_databases = bounded_usize(&mut lookup, "D1_MAX_DATABASES", 50_000)?;
+    let d1_max_databases = bounded_usize(&mut lookup, "D1_MAX_DATABASES", D1_MAX_DATABASES_UPPER_BOUND)?;
     let query_statement_batch_size = bounded_usize(&mut lookup, "QUERY_STATEMENT_BATCH_SIZE", 10_000)?;
     let d1_statements_per_request = bounded_usize(&mut lookup, "D1_STATEMENTS_PER_REQUEST", 16)?;
     let d1_daily_write_limit = positive_u64(&mut lookup, "D1_DAILY_WRITE_LIMIT")?;
@@ -132,7 +290,7 @@ impl RuntimeConfig {
 
     Ok(Self {
       csv_concurrency_limit,
-      d1_global_concurrency_limit,
+      d1_account_concurrency_limit,
       d1_database_concurrency_limit,
       d1_max_databases,
       query_statement_batch_size,
@@ -156,12 +314,12 @@ impl RuntimeConfig {
   }
 }
 
-fn optional_environment_value(lookup: &mut impl FnMut(&str) -> Option<String>, name: &'static str) -> Option<String> {
+fn optional_env(lookup: &mut impl FnMut(&str) -> Option<String>, name: &str) -> Option<String> {
   lookup(name).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
 }
 
 fn required_environment_value(lookup: &mut impl FnMut(&str) -> Option<String>, name: &'static str) -> Result<String, ConfigError> {
-  optional_environment_value(lookup, name).ok_or(ConfigError::MissingEnvironment { name })
+  optional_env(lookup, name).ok_or(ConfigError::MissingEnvironment { name })
 }
 
 fn parse_env<T: std::str::FromStr>(lookup: &mut impl FnMut(&str) -> Option<String>, name: &'static str, requirement: &'static str) -> Result<(T, String), ConfigError> {
@@ -173,7 +331,7 @@ fn parse_env<T: std::str::FromStr>(lookup: &mut impl FnMut(&str) -> Option<Strin
 }
 
 fn optional_bounded_usize(lookup: &mut impl FnMut(&str) -> Option<String>, name: &'static str, maximum: usize) -> Result<Option<usize>, ConfigError> {
-  let Some(value) = optional_environment_value(lookup, name) else {
+  let Some(value) = optional_env(lookup, name) else {
     return Ok(None);
   };
   let Ok(parsed) = value.parse::<usize>() else {
@@ -186,7 +344,7 @@ fn optional_bounded_usize(lookup: &mut impl FnMut(&str) -> Option<String>, name:
 }
 
 fn optional_positive_u64(lookup: &mut impl FnMut(&str) -> Option<String>, name: &'static str) -> Result<Option<u64>, ConfigError> {
-  let Some(value) = optional_environment_value(lookup, name) else {
+  let Some(value) = optional_env(lookup, name) else {
     return Ok(None);
   };
   let Ok(parsed) = value.parse::<u64>() else {
@@ -235,6 +393,7 @@ fn scaled_bytes_with_raw(lookup: &mut impl FnMut(&str) -> Option<String>, name: 
 pub fn load_config(path: impl AsRef<Path>) -> Result<ProvidersToml, ConfigError> {
   let providers_toml_str = fs::read_to_string(path)?;
   let config: ProvidersToml = toml_edit::de::from_str(&providers_toml_str)?;
+  config.validate()?;
   Ok(config)
 }
 

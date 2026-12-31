@@ -187,7 +187,7 @@ before(async () => {
 
   fs.writeFileSync(
     providersPath,
-    `budget_provider = "ktmb"\n\n[[providers]]\nname = "ktmb"\nis_active = true\nstatic_url = "http://127.0.0.1:${feedPort}/"\nstatic_provider = "ktmb"\ndatabase_id = "${ktmbDbId}"\n`,
+    `[[accounts]]\nname = "1"\nbudget_provider = "ktmb"\n\n[[providers]]\nname = "ktmb"\naccount = "1"\nis_active = true\nstatic_url = "http://127.0.0.1:${feedPort}/"\nstatic_provider = "ktmb"\ndatabase_id = "${ktmbDbId}"\n`,
     "utf8",
   );
 
@@ -354,11 +354,14 @@ test("local-d1-importer CLI accepts bare -- separator, new debug flags, scopes b
   assert.throws(() => parseCliArgs(["--status", "--serve-only"]), /cannot be combined/);
 
   const multiProviders = {
-    budgetProvider: "ktmb",
+    accounts: [
+      { name: "1", budgetProvider: "ktmb" },
+      { name: "2", budgetProvider: "mybas-johor" },
+    ],
     providers: [
-      { name: "ktmb", databaseId: "id-ktmb" },
-      { name: "rapid-rail-kl", databaseId: "id-rail" },
-      { name: "mybas-johor", databaseId: "id-johor" },
+      { name: "ktmb", account: "1", databaseId: "id-ktmb" },
+      { name: "rapid-rail-kl", account: "1", databaseId: "id-rail" },
+      { name: "mybas-johor", account: "2", databaseId: "id-johor" },
     ],
   };
   const multiWrangler = [
@@ -369,6 +372,7 @@ test("local-d1-importer CLI accepts bare -- separator, new debug flags, scopes b
   assert.equal(resolveSelectedBindings(multiProviders, multiWrangler, null), null);
   assert.deepEqual(resolveSelectedBindings(multiProviders, multiWrangler, ["rapid-rail-kl"]), ["DB_KTMB", "DB_RAPID_RAIL_KL"]);
   assert.deepEqual(resolveSelectedBindings(multiProviders, multiWrangler, ["ktmb"]), ["DB_KTMB"]);
+  assert.deepEqual(resolveSelectedBindings(multiProviders, multiWrangler, ["mybas-johor"]), ["DB_MYBAS_JOHOR"]);
 
   assert.throws(
     () => validateProviderDatabaseIds(providersPath, [{ binding: "DB_KTMB", databaseName: "gtfs-ktmb", databaseId: "different-id" }]),
@@ -621,10 +625,13 @@ test("rapid-rail-kl ingestion normalizes AG line end-to-end across /data/* and /
     fs.writeFileSync(
       rrklProvidersPath,
       [
+        "[[accounts]]",
+        'name = "1"',
         'budget_provider = "ktmb"',
         "",
         "[[providers]]",
         'name = "ktmb"',
+        'account = "1"',
         "is_active = false",
         `static_url = "http://127.0.0.1:${rrklFeedPort}/"`,
         'static_provider = "ktmb"',
@@ -632,6 +639,7 @@ test("rapid-rail-kl ingestion normalizes AG line end-to-end across /data/* and /
         "",
         "[[providers]]",
         'name = "rapid-rail-kl"',
+        'account = "1"',
         "is_active = true",
         `static_url = "http://127.0.0.1:${rrklFeedPort}/"`,
         'static_provider = "rapid-rail-kl"',
@@ -808,5 +816,299 @@ test("rapid-rail-kl ingestion normalizes AG line end-to-end across /data/* and /
     if (rrklBridge) await rrklBridge.close();
     if (rrklFeedServer) await new Promise((resolve) => rrklFeedServer.close(resolve));
     fs.rmSync(rrklTempDir, { recursive: true, force: true });
+  }
+});
+
+test("multi-account import routes ktmb to account 1 and rapid-rail-kl to account 2 in a single importer process", async () => {
+  const multiTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "gtfs-multi-account-e2e-"));
+  const multiPersistDir = path.join(multiTempDir, "persist");
+  const multiProvidersPath = path.join(multiTempDir, "providers.toml");
+  const rrklDbId = "00000000-0000-0000-0000-000000000004";
+  const ktmbZip = buildKtmbFixtureFeed();
+  const rrklZip = buildRapidRailKlFixtureFeed();
+
+  let multiFeedServer;
+  let multiBridge;
+  try {
+    multiFeedServer = http.createServer((req, res) => {
+      if (req.url === "/ktmb") {
+        res.writeHead(200, { "Content-Type": "application/zip", "Content-Length": ktmbZip.length, ETag: '"ktmb-ma-v1"' });
+        res.end(ktmbZip);
+        return;
+      }
+      if (req.url === "/rapid-rail-kl") {
+        res.writeHead(200, { "Content-Type": "application/zip", "Content-Length": rrklZip.length, ETag: '"rrkl-ma-v1"' });
+        res.end(rrklZip);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => multiFeedServer.listen(0, "127.0.0.1", resolve));
+    const { port: multiFeedPort } = multiFeedServer.address();
+
+    fs.writeFileSync(
+      multiProvidersPath,
+      [
+        "[[accounts]]",
+        'name = "1"',
+        'budget_provider = "ktmb"',
+        "",
+        "[[accounts]]",
+        'name = "2"',
+        'budget_provider = "rapid-rail-kl"',
+        "",
+        "[[providers]]",
+        'name = "ktmb"',
+        'account = "1"',
+        "is_active = true",
+        `static_url = "http://127.0.0.1:${multiFeedPort}/"`,
+        'static_provider = "ktmb"',
+        `database_id = "${ktmbDbId}"`,
+        "",
+        "[[providers]]",
+        'name = "rapid-rail-kl"',
+        'account = "2"',
+        "is_active = true",
+        `static_url = "http://127.0.0.1:${multiFeedPort}/"`,
+        'static_provider = "rapid-rail-kl"',
+        `database_id = "${rrklDbId}"`,
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    fs.mkdirSync(multiPersistDir, { recursive: true });
+    applyLocalD1Migrations({ configPath: wranglerConfigPath, persistDir: multiPersistDir, bindings: ["DB_KTMB", "DB_RAPID_RAIL_KL"], quiet: true });
+
+    // Bridge enforces strict per-database account isolation: querying a DB under the wrong account returns 404.
+    const accountByDatabaseId = new Map([
+      [ktmbDbId, "cf-account-one"],
+      [rrklDbId, "cf-account-two"],
+    ]);
+    multiBridge = await startLocalD1Bridge({
+      configPath: wranglerConfigPath,
+      persistDir: multiPersistDir,
+      quiet: true,
+      accountByDatabaseId,
+    });
+
+    const run = await runImporter({
+      CLOUDFLARE_ACCOUNT_ID_1: "cf-account-one",
+      CLOUDFLARE_API_TOKEN_1: "cf-token-one",
+      CLOUDFLARE_ACCOUNT_ID_2: "cf-account-two",
+      CLOUDFLARE_API_TOKEN_2: "cf-token-two",
+      D1_API_BASE_URL: multiBridge.baseUrl,
+      PROVIDERS_CONFIG: multiProvidersPath,
+      D1_DAILY_WRITE_LIMIT: "50000",
+    });
+    assert.equal(run.code, 0, `multi-account import failed:\n${run.stdout}\n${run.stderr}`);
+
+    const stats = multiBridge.stats();
+    assert.equal(stats.errorResponses, 0, "bridge must not observe any cross-account or SQL errors");
+    assert.ok((stats.queriesByAccount["cf-account-one"] ?? 0) > 0, "account 1 must receive ktmb D1 queries");
+    assert.ok((stats.queriesByAccount["cf-account-two"] ?? 0) > 0, "account 2 must receive rapid-rail-kl D1 queries");
+
+    const ktmbDb = multiBridge.databases.get(ktmbDbId).db;
+    const rrklDb = multiBridge.databases.get(rrklDbId).db;
+
+    const ktmbStops = (await ktmbDb.prepare("SELECT COUNT(*) AS cnt FROM stops").all()).results[0].cnt;
+    const rrklRoutes = (await rrklDb.prepare("SELECT COUNT(*) AS cnt FROM routes").all()).results[0].cnt;
+    const ktmbBudget = (await ktmbDb.prepare('SELECT DAY, Reserved FROM "0_daily_import_budget" WHERE Id = 1').all()).results[0];
+    const rrklBudget = (await rrklDb.prepare('SELECT DAY, Reserved FROM "0_daily_import_budget" WHERE Id = 1').all()).results[0];
+
+    assert.equal(ktmbStops, 2);
+    assert.equal(rrklRoutes, 2);
+    assert.ok(ktmbBudget.DAY.length === 10 && ktmbBudget.Reserved > 0, `account 1 budget must record usage: ${JSON.stringify(ktmbBudget)}`);
+    assert.ok(rrklBudget.DAY.length === 10 && rrklBudget.Reserved > 0, `account 2 budget must record usage: ${JSON.stringify(rrklBudget)}`);
+
+    // Also verify scripts/generate-wrangler.sh --account emits isolated single-account Wrangler configs.
+    const acc1Config = path.join(multiTempDir, "wrangler.1.toml");
+    const acc2Config = path.join(multiTempDir, "wrangler.2.toml");
+    execFileSync("bash", ["./scripts/generate-wrangler.sh", "--providers", multiProvidersPath, "--account", "1", "--output", acc1Config], {
+      cwd: process.cwd(),
+      stdio: "pipe",
+    });
+    execFileSync("bash", ["./scripts/generate-wrangler.sh", "--providers", multiProvidersPath, "--account", "2", "--output", acc2Config], {
+      cwd: process.cwd(),
+      stdio: "pipe",
+    });
+    const acc1Toml = fs.readFileSync(acc1Config, "utf8");
+    const acc2Toml = fs.readFileSync(acc2Config, "utf8");
+    assert.match(acc1Toml, /binding = "DB_KTMB"/);
+    assert.doesNotMatch(acc1Toml, /binding = "DB_RAPID_RAIL_KL"/);
+    assert.match(acc2Toml, /binding = "DB_RAPID_RAIL_KL"/);
+    assert.doesNotMatch(acc2Toml, /binding = "DB_KTMB"/);
+  } finally {
+    if (multiBridge) await multiBridge.close();
+    if (multiFeedServer) await new Promise((resolve) => multiFeedServer.close(resolve));
+    fs.rmSync(multiTempDir, { recursive: true, force: true });
+  }
+});
+
+test("deploy.sh provisions, migrates, deploys per account without wrangler warnings, skips inactive accounts, and with-cf-secrets.py scopes env", () => {
+  const deployDir = fs.mkdtempSync(path.join(os.tmpdir(), "gtfs-deploy-multi-"));
+  const stubBinDir = path.join(deployDir, "bin");
+  const wranglerLogPath = path.join(deployDir, "wrangler.log");
+  try {
+    fs.mkdirSync(stubBinDir, { recursive: true });
+    fs.mkdirSync(path.join(deployDir, "scripts"), { recursive: true });
+    fs.mkdirSync(path.join(deployDir, "migrations", "ktmb"), { recursive: true });
+    fs.mkdirSync(path.join(deployDir, "migrations", "rapid-rail-kl"), { recursive: true });
+    fs.copyFileSync(path.resolve("scripts/deploy.sh"), path.join(deployDir, "scripts/deploy.sh"));
+    fs.copyFileSync(path.resolve("scripts/generate-wrangler.sh"), path.join(deployDir, "scripts/generate-wrangler.sh"));
+
+    // Stub wrangler CLI that logs account/token + arguments and returns a deterministic UUID on `d1 create`.
+    const stubWranglerPath = path.join(stubBinDir, "wrangler");
+    fs.writeFileSync(
+      stubWranglerPath,
+      `#!/bin/bash
+set -euo pipefail
+echo "ACC=\${CLOUDFLARE_ACCOUNT_ID:-} TOK=\${CLOUDFLARE_API_TOKEN:-} ARGS=$*" >> "${wranglerLogPath}"
+if [ "\${1:-}" = "d1" ] && [ "\${2:-}" = "info" ]; then
+  exit 1
+fi
+if [ "\${1:-}" = "d1" ] && [ "\${2:-}" = "list" ]; then
+  echo '[]'
+  exit 0
+fi
+if [ "\${1:-}" = "d1" ] && [ "\${2:-}" = "create" ]; then
+  echo 'database_id = "11111111-2222-3333-4444-555555555555"'
+  exit 0
+fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+
+    const deployProvidersPath = path.join(deployDir, "providers.toml");
+    fs.writeFileSync(
+      deployProvidersPath,
+      [
+        "[[accounts]]",
+        'name = "1"',
+        'budget_provider = "ktmb"',
+        'worker_url = "https://acc1.workers.dev"',
+        "",
+        "[[accounts]]",
+        'name = "2"',
+        'budget_provider = "rapid-rail-kl"',
+        'worker_url = "https://acc2.workers.dev"',
+        "",
+        "[[accounts]]",
+        'name = "3"',
+        'budget_provider = "mybas-johor"',
+        "",
+        "[[providers]]",
+        'name = "ktmb"',
+        'account = "1"',
+        "is_active = true",
+        'static_url = "https://example.invalid/"',
+        'static_provider = "ktmb"',
+        'database_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"',
+        "",
+        "[[providers]]",
+        'name = "rapid-rail-kl"',
+        'account = "2"',
+        "is_active = true",
+        'static_url = "https://example.invalid/"',
+        'static_provider = "rapid-rail-kl"',
+        'database_id = ""',
+        "",
+        "[[providers]]",
+        'name = "mybas-johor"',
+        'account = "3"',
+        "is_active = false",
+        'static_url = "https://example.invalid/"',
+        'static_provider = "mybas-johor"',
+        'database_id = ""',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const baseEnv = {
+      ...process.env,
+      PATH: `${stubBinDir}:${process.env.PATH}`,
+      D1_MAX_DATABASES: "10",
+      CLOUDFLARE_ACCOUNT_ID_1: "id-acc-1",
+      CLOUDFLARE_API_TOKEN_1: "tok-acc-1",
+      CLOUDFLARE_ACCOUNT_ID_2: "id-acc-2",
+      CLOUDFLARE_API_TOKEN_2: "tok-acc-2",
+    };
+
+    // 1. Default run with no --account flag: deploys accounts 1 & 2, provisions account 2's DB (with omitted max_databases),
+    // skips inactive account 3 without requiring account 3 secrets, and prints both deployed Worker URLs.
+    const fullOutput = execFileSync("bash", ["./scripts/deploy.sh"], { cwd: deployDir, env: baseEnv, encoding: "utf8" });
+    assert.match(fullOutput, /Skipping account '3': no active providers assigned/);
+    assert.match(fullOutput, /https:\/\/acc1\.workers\.dev/);
+    assert.match(fullOutput, /https:\/\/acc2\.workers\.dev/);
+
+    const updatedProviders = fs.readFileSync(deployProvidersPath, "utf8");
+    assert.match(updatedProviders, /database_id = "11111111-2222-3333-4444-555555555555"/);
+
+    const logLines = fs.readFileSync(wranglerLogPath, "utf8").trim().split("\n");
+    assert.ok(logLines.some((l) => l.startsWith("ACC=id-acc-1 TOK=tok-acc-1 ARGS=d1 migrations apply DB_KTMB --remote --config ")));
+    assert.ok(logLines.some((l) => l.startsWith("ACC=id-acc-1 TOK=tok-acc-1 ARGS=deploy --config ")));
+    assert.ok(logLines.some((l) => l.startsWith("ACC=id-acc-2 TOK=tok-acc-2 ARGS=d1 create gtfs-rapid-rail-kl-db-")));
+    assert.ok(logLines.some((l) => l.startsWith("ACC=id-acc-2 TOK=tok-acc-2 ARGS=d1 migrations apply DB_RAPID_RAIL_KL --remote --config ")));
+    assert.ok(logLines.some((l) => l.startsWith("ACC=id-acc-2 TOK=tok-acc-2 ARGS=deploy --config ")));
+
+    // No ephemeral .wrangler-account-*.toml files should remain after deploy.
+    const leftovers = fs.readdirSync(deployDir).filter((name) => name.startsWith(".wrangler-account-"));
+    assert.deepEqual(leftovers, []);
+
+    // 2. --deploy-only --account 2 deploys only account 2 without requiring D1_MAX_DATABASES or running migrations.
+    fs.writeFileSync(wranglerLogPath, "", "utf8");
+    const deployOnlyEnv = { ...baseEnv };
+    delete deployOnlyEnv.D1_MAX_DATABASES;
+    execFileSync("bash", ["./scripts/deploy.sh", "--deploy-only", "--account", "2"], { cwd: deployDir, env: deployOnlyEnv, encoding: "utf8" });
+    const deployOnlyLines = fs.readFileSync(wranglerLogPath, "utf8").trim().split("\n");
+    assert.equal(deployOnlyLines.length, 1);
+    assert.ok(deployOnlyLines[0].startsWith("ACC=id-acc-2 TOK=tok-acc-2 ARGS=deploy --config "));
+
+    // 3. scripts/with-cf-secrets.py forwards only CLOUDFLARE_* keys and strips SECRETS_JSON + unrelated secrets.
+    const scopedOut = execFileSync(
+      "python3",
+      [
+        path.resolve("scripts/with-cf-secrets.py"),
+        "--",
+        "python3",
+        "-c",
+        "import json, os; print(json.dumps({k: os.environ.get(k) for k in ['CLOUDFLARE_ACCOUNT_ID_1', 'CLOUDFLARE_API_TOKEN_2', 'UNRELATED_SECRET', 'SECRETS_JSON']}))",
+      ],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          SECRETS_JSON: JSON.stringify({
+            CLOUDFLARE_ACCOUNT_ID_1: "secret-id-1",
+            CLOUDFLARE_API_TOKEN_2: "secret-tok-2",
+            UNRELATED_SECRET: "must-not-leak",
+          }),
+        },
+        encoding: "utf8",
+      },
+    );
+    const jsonLine = scopedOut.trim().split("\n").at(-1);
+    assert.deepEqual(JSON.parse(jsonLine), {
+      CLOUDFLARE_ACCOUNT_ID_1: "secret-id-1",
+      CLOUDFLARE_API_TOKEN_2: "secret-tok-2",
+      UNRELATED_SECRET: null,
+      SECRETS_JSON: null,
+    });
+
+    // 4. deploy.sh rejects providers.toml when even an inactive provider references an unknown account.
+    fs.writeFileSync(
+      deployProvidersPath,
+      updatedProviders.replace('account = "3"', 'account = "typo-account"'),
+      "utf8",
+    );
+    assert.throws(
+      () => execFileSync("bash", ["./scripts/deploy.sh", "--deploy-only", "--account", "2"], { cwd: deployDir, env: deployOnlyEnv, stdio: "pipe" }),
+      /references missing or unknown account 'typo-account'/,
+    );
+  } finally {
+    fs.rmSync(deployDir, { recursive: true, force: true });
   }
 });

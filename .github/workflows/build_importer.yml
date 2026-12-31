@@ -20,9 +20,11 @@ on:
       - "migrations/**"
       - "test/**"
       - "scripts/build.sh"
+      - "scripts/deploy.sh"
       - "scripts/generate-wrangler.sh"
       - "scripts/local-d1-importer.mjs"
       - "scripts/schema_parser.rs"
+      - "scripts/with-cf-secrets.py"
   pull_request:
     paths:
       - ".github/workflows/build_importer.yml"
@@ -40,9 +42,11 @@ on:
       - "migrations/**"
       - "test/**"
       - "scripts/build.sh"
+      - "scripts/deploy.sh"
       - "scripts/generate-wrangler.sh"
       - "scripts/local-d1-importer.mjs"
       - "scripts/schema_parser.rs"
+      - "scripts/with-cf-secrets.py"
   workflow_dispatch:
 
 env:

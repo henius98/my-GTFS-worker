@@ -39,11 +39,19 @@ impl PreparedProvider {
   pub(crate) fn name(&self) -> &str {
     &self.provider.name
   }
+
+  pub(crate) fn account(&self) -> &str {
+    &self.provider.account
+  }
 }
 
 impl NamedWorkItem for PreparedProvider {
   fn name(&self) -> &str {
     PreparedProvider::name(self)
+  }
+
+  fn account(&self) -> &str {
+    PreparedProvider::account(self)
   }
 }
 

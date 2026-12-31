@@ -1,5 +1,6 @@
 # AUTO-GENERATED from providers.toml — do not edit directly.
 # Regenerate with: ./scripts/generate-wrangler.sh
+# Unified local dev configuration containing all active providers across accounts.
 
 name = "my-gtfs-worker"
 main = "worker/build/index.js"
@@ -38,43 +39,43 @@ WORKER_SCHEDULE_MAX_ROWS = "5000"                 # Maximum expanded GTFS rows a
 # Deploy:     ./scripts/deploy.sh
 # Logs:       wrangler tail
 
-# ── mybas-johor ─────────────────────────────────────────────────────────────
+# ── mybas-johor (account: 1) ─────────────────────────────────────────────
 [[d1_databases]]
 binding = "DB_MYBAS_JOHOR"
 database_id = "c617037b-5f08-43b1-8a68-9e674bbd2a03"
 migrations_dir = "migrations/mybas-johor"
 
-# ── ktmb ─────────────────────────────────────────────────────────────
+# ── ktmb (account: 1) ─────────────────────────────────────────────
 [[d1_databases]]
 binding = "DB_KTMB"
 database_id = "6588b1c2-18c2-461b-908f-b26f4c3be298"
 migrations_dir = "migrations/ktmb"
 
-# ── rapid-bus-mrtfeeder ─────────────────────────────────────────────────────────────
+# ── rapid-bus-mrtfeeder (account: 1) ─────────────────────────────────────────────
 [[d1_databases]]
 binding = "DB_RAPID_BUS_MRTFEEDER"
 database_id = "4834f12b-7894-4a89-8405-d632aaeff5d6"
 migrations_dir = "migrations/rapid-bus-mrtfeeder"
 
-# ── rapid-rail-kl ─────────────────────────────────────────────────────────────
+# ── rapid-rail-kl (account: 1) ─────────────────────────────────────────────
 [[d1_databases]]
 binding = "DB_RAPID_RAIL_KL"
 database_id = "2dab4d70-cb49-405b-89a2-82117ca288b8"
 migrations_dir = "migrations/rapid-rail-kl"
 
-# ── rapid-bus-kl ─────────────────────────────────────────────────────────────
+# ── rapid-bus-kl (account: 1) ─────────────────────────────────────────────
 [[d1_databases]]
 binding = "DB_RAPID_BUS_KL"
 database_id = "5bc9bf7f-05cf-458b-96e9-27f1833e0774"
 migrations_dir = "migrations/rapid-bus-kl"
 
-# ── rapid-bus-penang ─────────────────────────────────────────────────────────────
+# ── rapid-bus-penang (account: 1) ─────────────────────────────────────────────
 [[d1_databases]]
 binding = "DB_RAPID_BUS_PENANG"
 database_id = "5e0f6c68-0cd4-4360-8a40-8156256ad9e3"
 migrations_dir = "migrations/rapid-bus-penang"
 
-# ── intercity-bus ─────────────────────────────────────────────────────────────
+# ── intercity-bus (account: 1) ─────────────────────────────────────────────
 [[d1_databases]]
 binding = "DB_INTERCITY_BUS"
 database_id = "7374ab28-17a9-460f-8a33-8faa2bb5a57c"

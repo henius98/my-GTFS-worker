@@ -193,6 +193,12 @@ pub struct D1Usage {
   pub rows_written: u64,
 }
 
+impl D1Usage {
+  pub fn saturating_add(self, other: Self) -> Self {
+    Self { rows_read: self.rows_read.saturating_add(other.rows_read), rows_written: self.rows_written.saturating_add(other.rows_written) }
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct D1DatabaseInfo {
   pub name: String,
@@ -350,7 +356,7 @@ impl D1Client {
     let transport = Arc::new(HttpD1Transport::with_base_url(account_id, api_token, api_base_url, runtime)?);
     Ok(Self::with_transport(
       transport,
-      runtime.d1_global_concurrency_limit,
+      runtime.d1_account_concurrency_limit,
       runtime.d1_daily_write_limit,
       METADATA_WRITE_RESERVE,
       runtime.d1_max_query_retries,
@@ -361,7 +367,7 @@ impl D1Client {
 
   pub fn with_transport(
     transport: Arc<dyn D1Transport>,
-    global_concurrency: usize,
+    concurrency_limit: usize,
     max_data_writes: u64,
     max_metadata_writes: u64,
     max_query_retries: u32,
@@ -370,7 +376,7 @@ impl D1Client {
   ) -> Self {
     Self {
       transport,
-      concurrency_limit: Arc::new(Semaphore::new(global_concurrency.max(1))),
+      concurrency_limit: Arc::new(Semaphore::new(concurrency_limit.max(1))),
       budget: WorkflowBudget::new(max_data_writes, max_metadata_writes, clock),
       rows_read: Arc::new(AtomicU64::new(0)),
       rows_written: Arc::new(AtomicU64::new(0)),
