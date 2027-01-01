@@ -71,60 +71,19 @@ fi
 
 mapfile -t ALL_ACCOUNT_ROWS < <(
   python3 - "$PROVIDERS_FILE" << 'EOF'
-import sys, tomllib
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("scripts").resolve()))
+from providers_config import load_and_validate_providers
 
-with open(sys.argv[1], "rb") as f:
-    data = tomllib.load(f)
-
-accounts = data.get("accounts", [])
-if not accounts:
-    print("providers.toml must define at least one [[accounts]] entry.", file=sys.stderr)
+try:
+    data = load_and_validate_providers(sys.argv[1])
+except Exception as e:
+    print(str(e), file=sys.stderr)
     sys.exit(1)
 
-account_names = []
-env_suffixes = set()
-for account in accounts:
+for account in data.get("accounts", []):
     name = str(account.get("name", "")).strip()
-    if not name or not all(ch.isalnum() or ch in "_-" for ch in name):
-        print(f"Invalid [[accounts]] name '{name}' in providers.toml.", file=sys.stderr)
-        sys.exit(1)
-    if name in account_names:
-        print(f"Duplicate [[accounts]] name '{name}' in providers.toml.", file=sys.stderr)
-        sys.exit(1)
-    suffix = name.upper().replace("-", "_")
-    if suffix in env_suffixes:
-        print(f"Account '{name}' collides on env suffix '{suffix}' in providers.toml.", file=sys.stderr)
-        sys.exit(1)
-    max_dbs = account.get("max_databases", "")
-    if max_dbs != "":
-        if isinstance(max_dbs, bool) or not isinstance(max_dbs, int) or max_dbs <= 0:
-            print(f"Account '{name}' max_databases must be a positive integer.", file=sys.stderr)
-            sys.exit(1)
-    account_names.append(name)
-    env_suffixes.add(suffix)
-
-providers = data.get("providers", [])
-manual_providers = data.get("manual_providers", [])
-for entry in providers + manual_providers:
-    entry_name = str(entry.get("name", "")).strip()
-    entry_account = str(entry.get("account", "")).strip()
-    if not entry_name:
-        print("Every provider entry in providers.toml must define a non-empty name.", file=sys.stderr)
-        sys.exit(1)
-    if entry_account not in account_names:
-        print(f"Provider '{entry_name}' references missing or unknown account '{entry_account}' in providers.toml.", file=sys.stderr)
-        sys.exit(1)
-
-for account in accounts:
-    name = str(account.get("name", "")).strip()
-    owned = [p.get("name") for p in providers if str(p.get("account", "")).strip() == name]
-    budget_provider = str(account.get("budget_provider", "")).strip()
-    if owned and not budget_provider:
-        print(f"Account '{name}' must define budget_provider because it owns [[providers]] entries.", file=sys.stderr)
-        sys.exit(1)
-    if budget_provider and budget_provider not in owned:
-        print(f"Account '{name}' budget_provider '{budget_provider}' must name a [[providers]] entry assigned to account '{name}'.", file=sys.stderr)
-        sys.exit(1)
     max_dbs = account.get("max_databases", "")
     worker_url = str(account.get("worker_url", "")).strip()
     print(f"{name}|{max_dbs}|{worker_url}")

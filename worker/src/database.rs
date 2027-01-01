@@ -33,8 +33,8 @@ struct D1QueryLog<'a> {
   error: Option<&'a str>,
 }
 
-fn format_d1_query_log(provider: &str, database: &str, route: &str, query: &str, success: bool, meta: Option<&D1ResultMeta>, error: Option<&str>) -> Option<String> {
-  let record = D1QueryLog {
+fn build_d1_query_log<'a>(provider: &'a str, database: &'a str, route: &'a str, query: &'a str, success: bool, meta: Option<&D1ResultMeta>, error: Option<&'a str>) -> D1QueryLog<'a> {
+  D1QueryLog {
     event: "d1_query",
     provider,
     database,
@@ -49,16 +49,15 @@ fn format_d1_query_log(provider: &str, database: &str, route: &str, query: &str,
     size_after: meta.and_then(|m| m.size_after),
     last_row_id: meta.and_then(|m| m.last_row_id),
     error,
-  };
-  serde_json::to_string(&record).ok()
+  }
 }
 
 fn emit_d1_query_log(provider: &str, database: &str, route: &str, query: &str, success: bool, meta: Option<&D1ResultMeta>, error: Option<&str>) {
-  let Some(line) = format_d1_query_log(provider, database, route, query, success, meta, error) else {
+  let record = build_d1_query_log(provider, database, route, query, success, meta, error);
+  // Serialize directly to a plain JS object so Cloudflare Workers Persistent Logs indexes every field natively.
+  let Ok(value) = record.serialize(&serde_wasm_bindgen::Serializer::json_compatible()) else {
     return;
   };
-  // Pass a plain JS object so Cloudflare Workers Persistent Logs indexes every field natively.
-  let value = JSON::parse(&line).unwrap_or_else(|_| JsValue::from_str(&line));
   if success {
     worker::web_sys::console::log_1(&value);
   } else {

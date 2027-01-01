@@ -23,6 +23,29 @@ impl SchemaCatalog {
     include!(concat!(env!("OUT_DIR"), "/schemas.rs"))
   }
 
+  pub(crate) fn provider_schema_hash(provider_name: &str) -> Option<String> {
+    let tables = Self::provider_schemas(provider_name)?;
+    let mut hash = 0x811c_9dc5_u32;
+    let mut feed = |bytes: &[u8]| {
+      for &byte in bytes {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+      }
+      hash ^= u32::from(0xff_u8);
+      hash = hash.wrapping_mul(0x0100_0193);
+    };
+    for &(table, cols) in tables {
+      if Self::is_infrastructure_table(table) {
+        continue;
+      }
+      feed(table.as_bytes());
+      for &col in cols {
+        feed(col.as_bytes());
+      }
+    }
+    Some(format!("{hash:08x}"))
+  }
+
   pub(crate) fn has_table(provider_name: &str, table_name: &str) -> bool {
     Self::provider_schemas(provider_name).is_some_and(|tables| tables.iter().any(|(table, _)| table.eq_ignore_ascii_case(table_name)))
   }

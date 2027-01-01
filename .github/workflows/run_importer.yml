@@ -44,9 +44,18 @@ jobs:
           gh release download latest-cron -p importer -O importer_bin --clobber
           chmod +x importer_bin
 
+      - name: Restore In-Progress Feed Snapshots
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .feed-cache
+          key: gtfs-feed-snapshots-${{ github.run_id }}
+          restore-keys: |
+            gtfs-feed-snapshots-
+
       - name: Run Importer
         env:
           SECRETS_JSON: ${{ toJson(secrets) }}
+          FEED_CACHE_DIR: .feed-cache
           D1_CONCURRENCY_LIMIT: ${{ vars.D1_CONCURRENCY_LIMIT }}
           D1_DATABASE_CONCURRENCY_LIMIT: ${{ vars.D1_DATABASE_CONCURRENCY_LIMIT }}
           D1_MAX_DATABASES: ${{ vars.D1_MAX_DATABASES }}
@@ -100,7 +109,22 @@ jobs:
             git config --global user.email "github-actions[bot]@users.noreply.github.com"
             git add providers.toml wrangler.toml
             git commit -m "chore: auto-rotate D1 databases"
-            git push
+            branch="${GITHUB_REF_NAME:-main}"
+            for attempt in 1 2 3; do
+              if ! git pull --rebase --autostash origin "$branch"; then
+                git rebase --abort 2>/dev/null || true
+                echo "::error::Rebase conflict with origin/$branch while pushing D1 rotation."
+                exit 1
+              fi
+              if git push origin "HEAD:$branch"; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                echo "::error::Failed to push D1 rotation after 3 attempts."
+                exit 1
+              fi
+              echo "Push attempt $attempt failed; retrying..."
+            done
           else
             echo "rotated=false" >> "$GITHUB_OUTPUT"
             echo "rotated_accounts=" >> "$GITHUB_OUTPUT"

@@ -38,12 +38,34 @@ struct StagedUploadOutcome {
 }
 
 fn fnv1a_32_hex(input: &str) -> String {
+  fnv1a_32_bytes_hex(input.as_bytes())
+}
+
+fn fnv1a_32_bytes_hex(bytes: &[u8]) -> String {
   let mut hash = 0x811c_9dc5_u32;
-  for byte in input.as_bytes() {
-    hash ^= u32::from(*byte);
+  for &byte in bytes {
+    hash ^= u32::from(byte);
     hash = hash.wrapping_mul(0x0100_0193);
   }
   format!("{hash:08x}")
+}
+
+fn hash_file_fnv1a_32_hex(path: &std::path::Path) -> Result<String, ProcessorError> {
+  use std::io::Read;
+  let mut file = std::fs::File::open(path)?;
+  let mut hash = 0x811c_9dc5_u32;
+  let mut buf = [0_u8; 16 * 1024];
+  loop {
+    let read = file.read(&mut buf)?;
+    if read == 0 {
+      break;
+    }
+    for &byte in &buf[..read] {
+      hash ^= u32::from(byte);
+      hash = hash.wrapping_mul(0x0100_0193);
+    }
+  }
+  Ok(format!("{hash:08x}"))
 }
 
 fn ridership_version_tag(gtfs_etag: &str) -> String {
@@ -296,9 +318,16 @@ pub(crate) async fn sync_provider_ridership(
     return Ok(RidershipSyncOutcome { skipped: true, ..RidershipSyncOutcome::default() });
   };
 
-  let versioned_etag = versioned_ridership_etag(&download.remote_etag, &version_tag);
-  if !download.remote_etag.is_empty() && versioned_etag == stored_crc {
-    println!("[{}] Ridership Parquet ETag unchanged ({}). Skipping.", provider.name, versioned_etag);
+  let effective_etag = if download.remote_etag.is_empty() {
+    let hash_file = download.file.clone();
+    let content_hash = tokio::task::spawn_blocking(move || hash_file_fnv1a_32_hex(hash_file.path())).await??;
+    format!("fnv1a:{content_hash}")
+  } else {
+    download.remote_etag.clone()
+  };
+  let versioned_etag = versioned_ridership_etag(&effective_etag, &version_tag);
+  if versioned_etag == stored_crc {
+    println!("[{}] Ridership Parquet unchanged ({}). Skipping.", provider.name, versioned_etag);
     return Ok(RidershipSyncOutcome { skipped: true, ..RidershipSyncOutcome::default() });
   }
 

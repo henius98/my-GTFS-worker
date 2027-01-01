@@ -582,7 +582,7 @@ database_id = "db-rail-old"
   transport.push_query_response(vec![ok_rows(Vec::new()); 3]); // prepare_staging (drop, create, init progress)
   transport.push_query_response(vec![ok_rows(Vec::new())]); // insert stops__staging
   transport.push_query_response(vec![ok_rows(Vec::new())]); // save_file_progress (Staged)
-  transport.push_query_response(vec![ok_rows(Vec::new()); 4]); // commit_provider_swap (drop, rename, complete, etag)
+  transport.push_query_response(vec![ok_rows(Vec::new()); 5]); // commit_provider_swap (drop, rename, complete, delete etag, insert etag)
   transport.push_query_response(vec![ok_rows(vec![serde_json::json!({ "ETag": "\"etag-gtfs\"+norm-v1" })])]); // get_dataset_version (ridership)
   transport.push_query_response(vec![ok_rows(Vec::new())]); // get_files_progress (ridership)
   transport.push_query_response(vec![ok_rows(vec![topology_row])]); // fetch_rail_topology

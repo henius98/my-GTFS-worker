@@ -279,7 +279,7 @@ test("importer advances contiguous checkpoints under tight write budget, resumes
   assert.equal(leftoverStaging.results.length, 0, "all staging tables must be swapped or removed");
 
   const versionRows = await db.prepare('SELECT ETag FROM "0_dataset_versions" ORDER BY rowid DESC LIMIT 1').all();
-  assert.equal(versionRows.results[0]?.ETag, currentEtag);
+  assert.ok(versionRows.results[0]?.ETag?.startsWith(`${currentEtag}+s`), `expected schema-tagged ETag, got ${versionRows.results[0]?.ETag}`);
 
   // Run 3: Unchanged ETag -> 304 Not Modified -> skips with 0 rows processed.
   const requestsBeforeRun3 = feedRequests.length;
@@ -957,6 +957,7 @@ test("deploy.sh provisions, migrates, deploys per account without wrangler warni
     fs.mkdirSync(path.join(deployDir, "migrations", "rapid-rail-kl"), { recursive: true });
     fs.copyFileSync(path.resolve("scripts/deploy.sh"), path.join(deployDir, "scripts/deploy.sh"));
     fs.copyFileSync(path.resolve("scripts/generate-wrangler.sh"), path.join(deployDir, "scripts/generate-wrangler.sh"));
+    fs.copyFileSync(path.resolve("scripts/providers_config.py"), path.join(deployDir, "scripts/providers_config.py"));
 
     // Stub wrangler CLI that logs account/token + arguments and returns a deterministic UUID on `d1 create`.
     const stubWranglerPath = path.join(stubBinDir, "wrangler");

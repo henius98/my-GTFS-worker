@@ -3,8 +3,12 @@
 
 from pathlib import Path
 import re
+import sys
 import tomllib
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from providers_config import load_and_validate_providers
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,19 +85,11 @@ def parse_schema_tables(schema_path: Path) -> list[str]:
 
 
 def load_provider_lists() -> tuple[list[str], list[str], list[str], list[dict[str, str]], dict[str, str]]:
-  with (ROOT / "providers.toml").open("rb") as f:
-    data = tomllib.load(f)
-  raw_accounts = data.get("accounts", [])
-  if not raw_accounts:
-    raise ValueError("providers.toml must define at least one [[accounts]] entry")
-  accounts: list[dict[str, str]] = []
-  account_names: set[str] = set()
-  for entry in raw_accounts:
-    name = str(entry.get("name", "")).strip()
-    if not name:
-      raise ValueError("Each [[accounts]] entry in providers.toml must define a non-empty name")
-    account_names.add(name)
-    accounts.append({"name": name, "worker_url": str(entry.get("worker_url", "")).strip()})
+  data = load_and_validate_providers(ROOT / "providers.toml")
+  accounts: list[dict[str, str]] = [
+    {"name": str(entry.get("name", "")).strip(), "worker_url": str(entry.get("worker_url", "")).strip()}
+    for entry in data.get("accounts", [])
+  ]
   active: list[str] = []
   manual: list[str] = []
   map_departure_times: list[str] = []
@@ -102,10 +98,6 @@ def load_provider_lists() -> tuple[list[str], list[str], list[str], list[dict[st
     for entry in entries:
       name = str(entry.get("name", "")).strip()
       account = str(entry.get("account", "")).strip()
-      if not name:
-        raise ValueError("Every provider entry in providers.toml must define a non-empty name")
-      if account not in account_names:
-        raise ValueError(f"Provider '{name}' references missing or unknown account '{account}' in providers.toml")
       if entry.get("is_active") is False:
         continue
       active.append(name)

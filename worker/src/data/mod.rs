@@ -37,17 +37,7 @@ impl FilterOp {
       Self::Exact => format!("\"{col}\" = ?{param_idx}"),
       Self::IExact => format!("\"{col}\" COLLATE NOCASE = ?{param_idx}"),
       Self::Contains => format!("INSTR(\"{col}\", ?{param_idx}) > 0"),
-      Self::IContains => format!("\"{col}\" LIKE ?{param_idx} ESCAPE '\\'"),
-    }
-  }
-
-  fn bind_value(self, val: &str) -> String {
-    match self {
-      Self::IContains => {
-        let escaped = val.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-        format!("%{escaped}%")
-      }
-      _ => val.to_string(),
+      Self::IContains => format!("INSTR(LOWER(\"{col}\"), LOWER(?{param_idx})) > 0"),
     }
   }
 }
@@ -211,6 +201,9 @@ pub async fn handle(req: &Request, env: &Env, url: &Url, provider: &str, table_n
 
   let mut query_params: HashMap<Cow<'_, str>, Cow<'_, str>> = HashMap::new();
   for (k, v) in url.query_pairs() {
+    if !matches!(k.as_ref(), "limit" | "offset" | "include" | "exclude" | "filter" | "ifilter" | "contains" | "icontains" | "range" | "sort") {
+      return Response::error(format!("Unknown query parameter: {k}"), 400);
+    }
     if query_params.insert(k.clone(), v).is_some() {
       return Response::error(format!("Duplicate query parameter: {k}"), 400);
     }
@@ -300,7 +293,7 @@ pub async fn handle(req: &Request, env: &Env, url: &Url, provider: &str, table_n
         return Response::error(format!("Invalid filter column: {col}"), 400);
       };
       filter_clauses.push(op.clause(canonical_col, filter_clauses.len() + 1));
-      filter_values.push(op.bind_value(val));
+      filter_values.push(val.to_string());
     }
   }
 
@@ -325,6 +318,10 @@ pub async fn handle(req: &Request, env: &Env, url: &Url, provider: &str, table_n
         filter_values.push(end.to_string());
       }
     }
+  }
+
+  if filter_clauses.len() > 98 {
+    return Response::error("Too many filter parameters; maximum is 98", 400);
   }
 
   let mut sort_clauses = Vec::new();

@@ -238,7 +238,8 @@ async fn staging_prepare_and_atomic_swap_batches_use_metadata_budget() -> Result
   assert_eq!(sqls[5], "DROP TABLE IF EXISTS \"stops\"");
   assert_eq!(sqls[6], "ALTER TABLE \"stops__staging\" RENAME TO \"stops\"");
   assert_eq!(sqls[7], COMPLETE_FILE_PROGRESS_SQL);
-  assert_eq!(sqls[8], SET_DATASET_VERSION_SQL);
+  assert_eq!(sqls[8], DELETE_DATASET_VERSIONS_SQL);
+  assert_eq!(sqls[9], SET_DATASET_VERSION_SQL);
   Ok(())
 }
 
@@ -246,7 +247,7 @@ async fn staging_prepare_and_atomic_swap_batches_use_metadata_budget() -> Result
 async fn commit_provider_swap_reserves_rename_ddl_writes_and_settles_overage_without_failing() -> Result<(), D1Error> {
   let transport = InMemoryTransport::new();
   // Real D1 reports ~14-20+ rows_written per ALTER TABLE RENAME (and may exceed reservation on large schemas).
-  transport.push_query_response(vec![ok_result(17, Some(0)), ok_result(81, Some(48)), ok_result(1, Some(1)), ok_result(0, Some(1))]);
+  transport.push_query_response(vec![ok_result(17, Some(0)), ok_result(81, Some(48)), ok_result(1, Some(1)), ok_result(0, Some(0)), ok_result(0, Some(1))]);
   let client = D1Client::with_in_memory(transport, 0, 100);
 
   client.commit_provider_swap("db-1", &[StagedTableSwap { file: "stops.txt", table_name: "stops" }], Some("etag-2")).await?;

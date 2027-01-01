@@ -1,7 +1,7 @@
 use serde_json::Value;
 use worker::D1ResultMeta;
 
-use super::{binding_name, format_d1_query_log};
+use super::{binding_name, build_d1_query_log};
 
 #[test]
 fn formats_provider_d1_binding_name() {
@@ -13,13 +13,10 @@ fn formats_provider_d1_binding_name() {
 fn formats_d1_query_log_with_quota_metadata() {
   let meta = D1ResultMeta { changed_db: Some(true), changes: Some(1), duration: Some(4.25), last_row_id: Some(9), rows_read: Some(42), rows_written: Some(3), size_after: Some(16_384) };
 
-  let line = format_d1_query_log("ktmb", "DB_KTMB", "map", "route_trips", true, Some(&meta), None);
-  let Some(line) = line else {
-    panic!("expected serialized log line");
-  };
-  let parsed: Value = match serde_json::from_str(&line) {
+  let record = build_d1_query_log("ktmb", "DB_KTMB", "map", "route_trips", true, Some(&meta), None);
+  let parsed: Value = match serde_json::to_value(&record) {
     Ok(value) => value,
-    Err(err) => panic!("invalid JSON log line: {err}"),
+    Err(err) => panic!("invalid JSON log record: {err}"),
   };
 
   assert_eq!(parsed["event"], "d1_query");
@@ -40,13 +37,10 @@ fn formats_d1_query_log_with_quota_metadata() {
 
 #[test]
 fn formats_d1_query_log_for_errors_without_metadata() {
-  let line = format_d1_query_log("ktmb", "DB_KTMB", "sql", "sql", false, None, Some("D1_ERROR: no such table"));
-  let Some(line) = line else {
-    panic!("expected serialized error log line");
-  };
-  let parsed: Value = match serde_json::from_str(&line) {
+  let record = build_d1_query_log("ktmb", "DB_KTMB", "sql", "sql", false, None, Some("D1_ERROR: no such table"));
+  let parsed: Value = match serde_json::to_value(&record) {
     Ok(value) => value,
-    Err(err) => panic!("invalid JSON error log line: {err}"),
+    Err(err) => panic!("invalid JSON error log record: {err}"),
   };
 
   assert_eq!(parsed["event"], "d1_query");

@@ -103,7 +103,22 @@ jobs:
               git config user.email "github-actions[bot]@users.noreply.github.com"
               git add wrangler.toml
               git commit -m "chore: regenerate wrangler.toml from providers.toml"
-              git push
+              branch="${GITHUB_REF_NAME:-main}"
+              for attempt in 1 2 3; do
+                if ! git pull --rebase --autostash origin "$branch"; then
+                  git rebase --abort 2>/dev/null || true
+                  echo "::error::Rebase conflict with origin/$branch while syncing wrangler.toml."
+                  exit 1
+                fi
+                if git push origin "HEAD:$branch"; then
+                  break
+                fi
+                if [ "$attempt" -eq 3 ]; then
+                  echo "::error::Failed to push regenerated wrangler.toml after 3 attempts."
+                  exit 1
+                fi
+                echo "Push attempt $attempt failed; retrying..."
+              done
             fi
           fi
 
@@ -217,14 +232,18 @@ jobs:
           # Create a rolling 'latest-cron' tag and release
           # Using gh cli which is pre-installed on ubuntu runners
 
-          # Delete the release and tag if they exist locally and remotely
+          # Update the rolling 'latest-cron' release in place without a delete-then-create 404 window.
           if gh release view latest-cron >/dev/null 2>&1; then
-            gh release delete latest-cron -y --cleanup-tag
+            gh release upload latest-cron importer --clobber
+            gh release edit latest-cron \
+              --title "Latest Importer Build" \
+              --notes "Automated build from commit ${RELEASE_TARGET} for the cron pipeline." \
+              --target "${RELEASE_TARGET}" \
+              --latest
+          else
+            gh release create latest-cron importer \
+              --title "Latest Importer Build" \
+              --notes "Automated build from commit ${RELEASE_TARGET} for the cron pipeline." \
+              --target "${RELEASE_TARGET}" \
+              --latest
           fi
-
-          # Create the release and upload the binary
-          gh release create latest-cron importer \
-            --title "Latest Importer Build" \
-            --notes "Automated build from commit ${RELEASE_TARGET} for the cron pipeline." \
-            --target "${RELEASE_TARGET}" \
-            --latest

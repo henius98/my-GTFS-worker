@@ -9,6 +9,9 @@ compatibility_date = "2026-09-08"
 [placement]
 mode = "smart"
 
+[cache]
+enabled = true
+
 [observability.logs]
 enabled = true
 head_sampling_rate = 1

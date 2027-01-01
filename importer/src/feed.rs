@@ -222,6 +222,30 @@ impl FeedStore {
     Ok(Some(DownloadedFeed { file: Arc::new(temporary_feed), size, remote_etag: stream.etag }))
   }
 
+  pub(crate) async fn load_cached_snapshot(&self, zip_path: &Path, remote_etag: String) -> Result<Option<DownloadedFeed>, ProcessorError> {
+    let Ok(meta) = tokio::fs::metadata(zip_path).await else {
+      return Ok(None);
+    };
+    let size = meta.len();
+    if size == 0 || size > self.max_download_bytes {
+      return Ok(None);
+    }
+    self.temp_storage.reserve(size)?;
+    let (temporary_feed, mut dest) = match create_reserved_temporary_file_sync(self.temp_storage.clone(), "zip", size) {
+      Ok(pair) => pair,
+      Err(err) => return Err(err),
+    };
+    let src_path = zip_path.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<(), ProcessorError> {
+      let mut src = File::open(&src_path)?;
+      io::copy(&mut src, &mut dest)?;
+      std::io::Write::flush(&mut dest)?;
+      Ok(())
+    })
+    .await??;
+    Ok(Some(DownloadedFeed { file: Arc::new(temporary_feed), size, remote_etag }))
+  }
+
   pub(crate) async fn normalize_if_needed(&self, feed: Arc<TemporaryFeed>, provider_name: String) -> Result<Arc<TemporaryFeed>, ProcessorError> {
     if !normalize::needs_provider_normalization(&provider_name) {
       return Ok(feed);

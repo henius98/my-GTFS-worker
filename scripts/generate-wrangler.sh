@@ -51,71 +51,24 @@ fi
 
 python3 - "$PROVIDERS_FILE" "$OUTPUT_FILE" "$TARGET_ACCOUNT" << 'EOF'
 import sys
-
-try:
-    import tomllib
-except ImportError:
-    try:
-        import tomli as tomllib
-    except ImportError:
-        print("❌ Error: Python 3.11+ or 'tomli' package is required.")
-        sys.exit(1)
+from pathlib import Path
+sys.path.insert(0, str(Path("scripts").resolve()))
+from providers_config import load_and_validate_providers
 
 PROVIDERS_FILE = sys.argv[1]
 OUTPUT_FILE = sys.argv[2]
 TARGET_ACCOUNT = sys.argv[3].strip()
 
 try:
-    with open(PROVIDERS_FILE, "rb") as f:
-        providers_data = tomllib.load(f)
+    providers_data = load_and_validate_providers(PROVIDERS_FILE)
 except Exception as e:
-    print(f"❌ Error reading {PROVIDERS_FILE}: {e}")
+    print(f"❌ Error: {e}")
     sys.exit(1)
 
 accounts = providers_data.get("accounts", [])
-if not accounts:
-    print(f"❌ Error: {PROVIDERS_FILE} must define at least one [[accounts]] entry.")
-    sys.exit(1)
-
-account_names = []
-env_suffixes = set()
-for account in accounts:
-    acc_name = str(account.get("name", "")).strip()
-    if not acc_name or not all(ch.isalnum() or ch in "_-" for ch in acc_name):
-        print(f"❌ Error: Invalid account name '{acc_name}' in {PROVIDERS_FILE}.")
-        sys.exit(1)
-    if acc_name in account_names:
-        print(f"❌ Error: Duplicate account name '{acc_name}' in {PROVIDERS_FILE}.")
-        sys.exit(1)
-    suffix = acc_name.upper().replace("-", "_")
-    if suffix in env_suffixes:
-        print(f"❌ Error: Account '{acc_name}' collides on env suffix '{suffix}' in {PROVIDERS_FILE}.")
-        sys.exit(1)
-    account_names.append(acc_name)
-    env_suffixes.add(suffix)
-
+account_names = [str(account.get("name", "")).strip() for account in accounts]
 providers = providers_data.get("providers", [])
 manual_providers = providers_data.get("manual_providers", [])
-for entry in providers + manual_providers:
-    entry_name = str(entry.get("name", "")).strip()
-    entry_account = str(entry.get("account", "")).strip()
-    if not entry_name:
-        print(f"❌ Error: Every provider entry in {PROVIDERS_FILE} must define a non-empty name.")
-        sys.exit(1)
-    if entry_account not in account_names:
-        print(f"❌ Error: Provider '{entry_name}' references missing or unknown account '{entry_account}' in {PROVIDERS_FILE}.")
-        sys.exit(1)
-
-for account in accounts:
-    acc_name = str(account.get("name", "")).strip()
-    owned = [p.get("name") for p in providers if str(p.get("account", "")).strip() == acc_name]
-    budget_provider = str(account.get("budget_provider", "")).strip()
-    if owned and not budget_provider:
-        print(f"❌ Error: Account '{acc_name}' must define budget_provider because it owns [[providers]] entries.")
-        sys.exit(1)
-    if budget_provider and budget_provider not in owned:
-        print(f"❌ Error: Account '{acc_name}' budget_provider '{budget_provider}' must name a [[providers]] entry assigned to account '{acc_name}'.")
-        sys.exit(1)
 
 if TARGET_ACCOUNT and TARGET_ACCOUNT not in account_names:
     print(f"❌ Error: Account '{TARGET_ACCOUNT}' not found in {PROVIDERS_FILE} (configured: {', '.join(account_names)}).")
@@ -137,6 +90,9 @@ compatibility_date = "2026-09-08"
 
 [placement]
 mode = "smart"
+
+[cache]
+enabled = true
 
 [observability.logs]
 enabled = true

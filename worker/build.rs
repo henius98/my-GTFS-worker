@@ -9,84 +9,34 @@ struct ProviderFlags {
   map_departure_times: Vec<String>,
 }
 
-struct ProviderBlock {
-  name: Option<String>,
-  is_active: bool,
-  is_manual: bool,
-  has_map_departure_times: bool,
-}
-
-impl ProviderBlock {
-  fn new(is_manual: bool) -> Self {
-    Self { name: None, is_active: true, is_manual, has_map_departure_times: false }
-  }
-
-  fn flush(self, flags: &mut ProviderFlags) {
-    if self.is_active
-      && let Some(provider_name) = self.name
-    {
-      let lowered = provider_name.to_ascii_lowercase();
-      if self.is_manual {
-        flags.manual.push(lowered.clone());
-      }
-      if self.has_map_departure_times {
-        flags.map_departure_times.push(lowered);
-      }
-    }
-  }
-}
-
-fn parse_provider_flags(providers_toml: &str) -> ProviderFlags {
+fn parse_provider_flags(providers_toml: &str) -> Result<ProviderFlags, Box<dyn Error>> {
+  let doc = providers_toml.parse::<toml_edit::DocumentMut>()?;
   let mut flags = ProviderFlags { manual: Vec::new(), map_departure_times: Vec::new() };
-  let mut current: Option<ProviderBlock> = None;
-
-  for raw_line in providers_toml.lines() {
-    let line = raw_line.split('#').next().unwrap_or("").trim();
-    if line.is_empty() {
-      continue;
-    }
-    if line == "[[providers]]" || line == "[[manual_providers]]" {
-      if let Some(block) = current.take() {
-        block.flush(&mut flags);
-      }
-      current = Some(ProviderBlock::new(line == "[[manual_providers]]"));
-      continue;
-    }
-    if line.starts_with('[') {
-      if let Some(block) = current.take() {
-        block.flush(&mut flags);
-      }
-      continue;
-    }
-    let Some(block) = current.as_mut() else {
-      continue;
-    };
-    let Some((key, value)) = line.split_once('=') else {
-      continue;
-    };
-    let key = key.trim();
-    let value = value.trim();
-    match key {
-      "name" => {
-        if let Some(stripped) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'))
-          && !stripped.is_empty()
-        {
-          block.name = Some(stripped.to_owned());
+  for (section, is_manual) in [("providers", false), ("manual_providers", true)] {
+    if let Some(entries) = doc.get(section).and_then(toml_edit::Item::as_array_of_tables) {
+      for entry in entries {
+        let is_active = entry.get("is_active").and_then(toml_edit::Item::as_bool).unwrap_or(true);
+        if !is_active {
+          continue;
+        }
+        let Some(name) = entry.get("name").and_then(toml_edit::Item::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+          continue;
+        };
+        let lowered = name.to_ascii_lowercase();
+        if is_manual {
+          flags.manual.push(lowered.clone());
+        }
+        if entry.get("map_departure_times").and_then(toml_edit::Item::as_bool).unwrap_or(false) {
+          flags.map_departure_times.push(lowered);
         }
       }
-      "is_active" => block.is_active = value != "false",
-      "map_departure_times" => block.has_map_departure_times = value == "true",
-      _ => {}
     }
-  }
-  if let Some(block) = current.take() {
-    block.flush(&mut flags);
   }
   flags.manual.sort();
   flags.manual.dedup();
   flags.map_departure_times.sort();
   flags.map_departure_times.dedup();
-  flags
+  Ok(flags)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -103,7 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
   let providers_toml_path = PathBuf::from("../providers.toml");
   let provider_flags =
-    if providers_toml_path.exists() { parse_provider_flags(&fs::read_to_string(&providers_toml_path)?) } else { ProviderFlags { manual: Vec::new(), map_departure_times: Vec::new() } };
+    if providers_toml_path.exists() { parse_provider_flags(&fs::read_to_string(&providers_toml_path)?)? } else { ProviderFlags { manual: Vec::new(), map_departure_times: Vec::new() } };
 
   let mut code = String::from("type TableSchema = (&'static str, &'static [&'static str]);\ntype ProviderSchema = (&'static str, &'static [TableSchema]);\n\nconst SCHEMAS: &[ProviderSchema] = &[\n");
   for path in &provider_dirs {

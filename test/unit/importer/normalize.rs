@@ -359,14 +359,17 @@ fn short_final_segment_ending_at_ag11_is_safe_noop() -> Result<(), Box<dyn std::
 
 #[test]
 fn dataset_etag_versioning_forces_one_resync_and_preserves_304_afterward() {
+  let rrkl_tagged = versioned_dataset_etag("rapid-rail-kl", "\"raw\"");
+  assert!(rrkl_tagged.starts_with("\"raw\"+norm-v1-s"), "{rrkl_tagged}");
   assert_eq!(conditional_etag("rapid-rail-kl", ""), None);
   assert_eq!(conditional_etag("rapid-rail-kl", "\"raw\""), None);
   assert_eq!(conditional_etag("rapid-rail-kl", "\"raw\"+norm-v0"), None);
   assert_eq!(conditional_etag("rapid-rail-kl", "+norm-v1"), None);
-  assert_eq!(conditional_etag("rapid-rail-kl", "\"raw\"+norm-v1"), Some("\"raw\""));
-  assert_eq!(versioned_dataset_etag("rapid-rail-kl", "\"raw\""), "\"raw\"+norm-v1");
+  assert_eq!(conditional_etag("rapid-rail-kl", &rrkl_tagged), Some("\"raw\""));
   assert_eq!(versioned_dataset_etag("rapid-rail-kl", ""), "");
 
-  assert_eq!(conditional_etag("ktmb", "\"raw\""), Some("\"raw\""));
-  assert_eq!(versioned_dataset_etag("ktmb", "\"raw\""), "\"raw\"");
+  let ktmb_tagged = versioned_dataset_etag("ktmb", "\"raw\"");
+  assert!(ktmb_tagged.starts_with("\"raw\"+s"), "{ktmb_tagged}");
+  assert_eq!(conditional_etag("ktmb", "\"raw\""), None);
+  assert_eq!(conditional_etag("ktmb", &ktmb_tagged), Some("\"raw\""));
 }

@@ -228,6 +228,22 @@ test("queries seeded /data endpoint deterministically", async () => {
   assert.equal(projectedRows.length, 2);
   assert.equal("FileName" in projectedRows[0], false);
   assert.equal(typeof projectedRows[0].CRC, "string");
+
+  // Unknown query parameter returns 400.
+  const unknownParam = await worker.fetch("/ktmb/data/0_import_progress?filters=1@Status");
+  assert.equal(unknownParam.status, 400);
+
+  // icontains > 48 bytes succeeds without hitting D1's 50-byte LIKE pattern limit.
+  const longIcontains = await worker.fetch(
+    `/ktmb/data/0_import_progress?icontains=${"a".repeat(60)}@FileName`
+  );
+  assert.equal(longIcontains.status, 200);
+  assert.deepEqual((await longIcontains.json()).data, []);
+
+  // > 98 filter bounds returns 400 instead of hitting D1's 100-parameter limit.
+  const tooManyFilters = Array.from({ length: 99 }, (_, i) => `v${i}@FileName`).join(",");
+  const tooManyRes = await worker.fetch(`/ktmb/data/0_import_progress?filter=${tooManyFilters}`);
+  assert.equal(tooManyRes.status, 400);
 });
 
 test("returns map GeoJSON from stop_sequence fallback and shapes", async () => {
@@ -1026,6 +1042,7 @@ test("serves /sql read-only queries and enforces method", async () => {
 
   const ok = await worker.fetch("/ktmb/sql", {
     method: "POST",
+    headers: { "X-Admin-Key": "test-secret" },
     body: "SELECT stop_id FROM stops WHERE stop_id = 'S'"
   });
   assert.equal(ok.status, 200);
@@ -1034,9 +1051,17 @@ test("serves /sql read-only queries and enforces method", async () => {
 
   const bad = await worker.fetch("/ktmb/sql", {
     method: "POST",
+    headers: { "X-Admin-Key": "test-secret" },
     body: "DELETE FROM stops"
   });
   assert.equal(bad.status, 400);
+
+  const oversizedSql = await worker.fetch("/ktmb/sql", {
+    method: "POST",
+    headers: { "X-Admin-Key": "test-secret" },
+    body: `SELECT '${"x".repeat(100_000)}'`
+  });
+  assert.equal(oversizedSql.status, 413);
 });
 
 test("PUT /<provider>/schedule uploads operator-scoped timetable, serves /map, /data, /status, and purges cache", async () => {
@@ -1052,21 +1077,21 @@ test("PUT /<provider>/schedule uploads operator-scoped timetable, serves /map, /
 
   const automated = await worker.fetch("/ktmb/schedule", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({ operator: { id: "cpo", name: "CPO" }, stops: [], routes: [] })
   });
   assert.equal(automated.status, 403);
 
   const missing = await worker.fetch("/unknown-provider/schedule", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({ operator: { id: "cpo", name: "CPO" }, stops: [], routes: [] })
   });
   assert.equal(missing.status, 404);
 
   const badTime = await worker.fetch("/intercity-bus/schedule", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({
       operator: { id: "central-pahang-omnibus", name: "Central Pahang Omnibus" },
       routes: [{ id: "r1", name: "Bad", stops: ["s1"], departures: ["25.00AM"] }]
@@ -1076,7 +1101,7 @@ test("PUT /<provider>/schedule uploads operator-scoped timetable, serves /map, /
 
   const swappedCoords = await worker.fetch("/intercity-bus/schedule", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({
       operator: { id: "central-pahang-omnibus", name: "Central Pahang Omnibus" },
       stops: [{ id: "bentong", name: "Bentong", lat: 101.908, lon: 3.522 }]
@@ -1086,7 +1111,7 @@ test("PUT /<provider>/schedule uploads operator-scoped timetable, serves /map, /
 
   const halfCoords = await worker.fetch("/intercity-bus/schedule", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({
       operator: { id: "central-pahang-omnibus", name: "Central Pahang Omnibus" },
       stops: [{ id: "bentong", name: "Bentong", lat: 3.522 }]
@@ -1096,7 +1121,7 @@ test("PUT /<provider>/schedule uploads operator-scoped timetable, serves /map, /
 
   const duplicateRoutes = await worker.fetch("/intercity-bus/schedule", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({
       operator: { id: "central-pahang-omnibus", name: "Central Pahang Omnibus" },
       routes: [
@@ -1110,7 +1135,7 @@ test("PUT /<provider>/schedule uploads operator-scoped timetable, serves /map, /
   // Upload operator 1: central-pahang-omnibus
   const upload = await worker.fetch("/intercity-bus/schedule", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({
       operator: {
         id: "central-pahang-omnibus",
@@ -1165,7 +1190,7 @@ test("PUT /<provider>/schedule uploads operator-scoped timetable, serves /map, /
   // Existing coordinates and terminal_name on "pekeliling" must be preserved.
   const uploadOp2 = await worker.fetch("/intercity-bus/schedule", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({
       operator: { id: "pahang-express", name: "Pahang Express" },
       effective_date: "2026-08-15",
@@ -1309,7 +1334,7 @@ test("PUT /<provider>/schedule uploads operator-scoped timetable, serves /map, /
   // Replace only central-pahang-omnibus atomically and verify pahang-express is preserved.
   const replace = await worker.fetch("/intercity-bus/schedule", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({
       operator: { id: "central-pahang-omnibus", name: "Central Pahang Omnibus" },
       effective_date: "2026-08-15",
@@ -1687,7 +1712,7 @@ test("GET and PUT /rapid-rail-kl/route-adjustments manage per-route adjustments,
   assert.equal(ktmbAdj.status, 404);
   const ktmbPut = await worker.fetch("/ktmb/route-adjustments", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({ adjustments: { R1: 30 } })
   });
   assert.equal(ktmbPut.status, 404);
@@ -1700,25 +1725,25 @@ test("GET and PUT /rapid-rail-kl/route-adjustments manage per-route adjustments,
   assert.equal(wrongMethod.headers.get("allow"), "GET, PUT");
   const unknownRoute = await worker.fetch("/rapid-rail-kl/route-adjustments", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({ adjustments: { KJL: 60 } })
   });
   assert.equal(unknownRoute.status, 400);
   const outOfRange = await worker.fetch("/rapid-rail-kl/route-adjustments", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({ adjustments: { KJ: 3601 } })
   });
   assert.equal(outOfRange.status, 400);
   const emptyPut = await worker.fetch("/rapid-rail-kl/route-adjustments", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({ adjustments: {} })
   });
   assert.equal(emptyPut.status, 400);
   const tooLarge = await worker.fetch("/rapid-rail-kl/route-adjustments", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: " ".repeat(65_537)
   });
   assert.equal(tooLarge.status, 413);
@@ -1726,7 +1751,7 @@ test("GET and PUT /rapid-rail-kl/route-adjustments manage per-route adjustments,
   // Partial upsert updates KJ without touching AG, purges /route-adjustments cache, and exposes via /data.
   const firstPut = await worker.fetch("/rapid-rail-kl/route-adjustments", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({ adjustments: { KJ: 90 } })
   });
   assert.equal(firstPut.status, 200);
@@ -1751,7 +1776,7 @@ test("GET and PUT /rapid-rail-kl/route-adjustments manage per-route adjustments,
   // Second partial upsert updates AG and preserves KJ.
   const secondPut = await worker.fetch("/rapid-rail-kl/route-adjustments", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({ adjustments: { AG: -45 } })
   });
   assert.equal(secondPut.status, 200);
@@ -1767,7 +1792,7 @@ test("GET and PUT /rapid-rail-kl/route-adjustments manage per-route adjustments,
   // Explicit 0 resets a route's adjustment while keeping the other intact.
   const resetPut = await worker.fetch("/rapid-rail-kl/route-adjustments", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
     body: JSON.stringify({ adjustments: { KJ: 0 } })
   });
   assert.equal(resetPut.status, 200);

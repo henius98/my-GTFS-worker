@@ -27,6 +27,7 @@ const SWAP_RENAME_WRITE_RESERVE: u64 = 32;
 const ACQUIRE_DAILY_BUDGET_SQL: &str = include_str!("sql/acquire_daily_budget.sql");
 const RELEASE_DAILY_BUDGET_SQL: &str = include_str!("sql/release_daily_budget.sql");
 const GET_DATASET_VERSION_SQL: &str = include_str!("sql/get_dataset_version.sql");
+const DELETE_DATASET_VERSIONS_SQL: &str = "DELETE FROM \"0_dataset_versions\"";
 const SET_DATASET_VERSION_SQL: &str = include_str!("sql/set_dataset_version.sql");
 const GET_FILES_PROGRESS_SQL: &str = include_str!("sql/get_files_progress.sql");
 const INIT_FILE_PROGRESS_SQL: &str = include_str!("sql/init_file_progress.sql");
@@ -551,7 +552,7 @@ impl D1Client {
   }
 
   pub async fn set_dataset_version(&self, db_id: &str, etag: &str) -> Result<(), D1Error> {
-    self.metadata_batch(db_id, &[D1Query { sql: SET_DATASET_VERSION_SQL, params: vec![etag.into()] }], 2).await?;
+    self.metadata_batch(db_id, &[D1Query { sql: DELETE_DATASET_VERSIONS_SQL, params: Vec::new() }, D1Query { sql: SET_DATASET_VERSION_SQL, params: vec![etag.into()] }], 4).await?;
     Ok(())
   }
 
@@ -621,17 +622,18 @@ impl D1Client {
     let table_names: Vec<&str> = swaps.iter().map(|swap| swap.table_name).collect();
     let owned_sql = table_swap_ddl(&table_names);
 
-    let mut queries = Vec::with_capacity(swaps.len() * 3 + usize::from(etag.is_some()));
+    let mut queries = Vec::with_capacity(swaps.len() * 3 + usize::from(etag.is_some()) * 2);
     for (index, swap) in swaps.iter().enumerate() {
       queries.push(D1Query { sql: &owned_sql[index * 2], params: Vec::new() });
       queries.push(D1Query { sql: &owned_sql[index * 2 + 1], params: Vec::new() });
       queries.push(D1Query { sql: COMPLETE_FILE_PROGRESS_SQL, params: vec![swap.file.into()] });
     }
     if let Some(etag) = etag {
+      queries.push(D1Query { sql: DELETE_DATASET_VERSIONS_SQL, params: Vec::new() });
       queries.push(D1Query { sql: SET_DATASET_VERSION_SQL, params: vec![etag.into()] });
     }
     let swap_writes = swaps.len() as u64 * (METADATA_STATEMENT_WRITE_RESERVE + SWAP_RENAME_WRITE_RESERVE + METADATA_STATEMENT_WRITE_RESERVE);
-    let etag_writes = u64::from(etag.is_some()) * METADATA_STATEMENT_WRITE_RESERVE;
+    let etag_writes = u64::from(etag.is_some()) * METADATA_STATEMENT_WRITE_RESERVE * 2;
     self.metadata_batch(db_id, &queries, swap_writes + etag_writes).await?;
     Ok(())
   }

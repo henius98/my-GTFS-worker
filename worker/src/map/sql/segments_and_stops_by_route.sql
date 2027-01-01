@@ -28,7 +28,7 @@ WITH
   )
 SELECT
   'segment' AS row_kind,
-  distinct_segments.route_id,
+  distinct_segments.route_id AS route_id,
   NULL AS stop_id,
   NULL AS stop_name,
   from_stop.stop_lat AS lat,
@@ -42,7 +42,7 @@ JOIN stops AS to_stop ON to_stop.stop_id = distinct_segments.to_stop_id
 UNION ALL
 SELECT
   'stop' AS row_kind,
-  route_stops.route_id,
+  route_stops.route_id AS route_id,
   stops.stop_id,
   stops.stop_name,
   stops.stop_lat AS lat,

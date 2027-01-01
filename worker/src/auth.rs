@@ -30,7 +30,7 @@ pub(crate) fn require_admin(req: &Request, env: &Env, anonymous: AnonymousAccess
   let admin_key = env.secret("WORKER_ADMIN_KEY").map(|s| s.to_string()).or_else(|_| env.var("WORKER_ADMIN_KEY").map(|v| v.to_string())).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
 
   let allow_anonymous_sql = matches!(anonymous, AnonymousAccess::AllowIfSqlEnabled);
-  let is_test = env.var("WORKER_TEST_NOW").is_ok() || (allow_anonymous_sql && env.var("WORKER_ALLOW_ANONYMOUS_SQL").is_ok_and(|v| v.to_string() == "true"));
+  let is_test = allow_anonymous_sql && (env.var("WORKER_TEST_NOW").is_ok() || env.var("WORKER_ALLOW_ANONYMOUS_SQL").is_ok_and(|v| v.to_string() == "true"));
 
   match admin_key {
     Some(expected_key) => {

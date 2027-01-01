@@ -532,7 +532,7 @@ async fn end_to_end_staging_multi_run_atomic_swap_empty_guard_and_orphan_cleanup
     assert_eq!(statuses, vec![("routes.txt".to_owned(), 0), ("stops.txt".to_owned(), 0)]);
 
     let version: String = db.query_row("SELECT ETag FROM \"0_dataset_versions\" ORDER BY rowid DESC LIMIT 1", [], |row| row.get(0))?;
-    assert_eq!(version, "etag-v2");
+    assert!(version.starts_with("etag-v2+s"), "expected schema-tagged etag-v2, got {version}");
   }
 
   // Run 3: Unchanged feed (304 Not Modified) with all Status = 0 skips completely with 0 rows processed.

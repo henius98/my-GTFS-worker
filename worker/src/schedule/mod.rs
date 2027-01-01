@@ -1,8 +1,9 @@
 use std::collections::{BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use worker::wasm_bindgen::JsValue;
-use worker::{D1PreparedStatement, Env, Method, Request, Response, Result, Url};
+use worker::{Context, D1PreparedStatement, Env, Method, Request, Response, Result, Url};
 
 use crate::auth::{self, AnonymousAccess, AuthErrorFormat};
 use crate::database::{self, ProviderDb, opt_str_js};
@@ -10,7 +11,7 @@ use crate::database::{self, ProviderDb, opt_str_js};
 const DEFAULT_START_DATE: i32 = 19700101;
 const DEFAULT_END_DATE: i32 = 20991231;
 const DEFAULT_CURRENCY: &str = "MYR";
-const MAX_D1_BIND_PARAMS: usize = 90;
+const MAX_CACHE_PURGE_KEYS: usize = 40;
 const MAX_GTFS_HOUR: u32 = 99;
 
 #[derive(Deserialize)]
@@ -589,96 +590,24 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
   format!("{hash:016x}")
 }
 
-fn multi_row_values_placeholders(col_count: usize, row_count: usize) -> String {
-  let mut placeholders = String::new();
-  let mut idx = 1usize;
-  for row in 0..row_count {
-    if row > 0 {
-      placeholders.push_str(", ");
-    }
-    placeholders.push('(');
-    for col in 0..col_count {
-      if col > 0 {
-        placeholders.push_str(", ");
-      }
-      placeholders.push('?');
-      placeholders.push_str(&idx.to_string());
-      idx += 1;
-    }
-    placeholders.push(')');
-  }
-  placeholders
-}
-
-fn multi_row_insert_sql(table: &str, columns: &[&str], row_count: usize) -> String {
+fn json_each_insert_sql(table: &str, columns: &[&str]) -> String {
   let col_list = columns.join(", ");
-  let placeholders = multi_row_values_placeholders(columns.len(), row_count);
-  format!("INSERT OR REPLACE INTO {table} ({col_list}) VALUES {placeholders}")
+  let selects = (0..columns.len()).map(|idx| format!("json_extract(value, '$[{idx}]')")).collect::<Vec<_>>().join(", ");
+  format!("INSERT OR REPLACE INTO {table} ({col_list}) SELECT {selects} FROM json_each(?1)")
 }
 
-fn multi_row_upsert_stops_sql(columns: &[&str], row_count: usize) -> String {
-  let col_list = columns.join(", ");
-  let placeholders = multi_row_values_placeholders(columns.len(), row_count);
-  format!(
-    "INSERT INTO stops ({col_list}) VALUES {placeholders} \
-     ON CONFLICT(stop_id) DO UPDATE SET \
-       stop_name = excluded.stop_name, \
-       stop_lat = CASE WHEN excluded.stop_lat IS NOT NULL AND excluded.stop_lon IS NOT NULL THEN excluded.stop_lat ELSE stops.stop_lat END, \
-       stop_lon = CASE WHEN excluded.stop_lat IS NOT NULL AND excluded.stop_lon IS NOT NULL THEN excluded.stop_lon ELSE stops.stop_lon END, \
-       terminal_name = COALESCE(excluded.terminal_name, stops.terminal_name), \
-       platform = COALESCE(excluded.platform, stops.platform), \
-       notes = COALESCE(excluded.notes, stops.notes)"
-  )
-}
-
-fn opt_f64_js(value: Option<f64>) -> JsValue {
-  match value {
-    Some(number) => JsValue::from_f64(number),
-    None => JsValue::NULL,
-  }
-}
-
-fn opt_i64_js(value: Option<i64>) -> JsValue {
-  match value {
-    Some(number) => JsValue::from_f64(number as f64),
-    None => JsValue::NULL,
-  }
-}
-
-fn push_chunked_statements<T>(
-  db: &ProviderDb,
-  statements: &mut Vec<(&'static str, D1PreparedStatement)>,
-  label: &'static str,
-  col_count: usize,
-  rows: &[T],
-  build_sql: impl Fn(usize) -> String,
-  mut bind_row: impl FnMut(&T, &mut Vec<JsValue>),
-) -> Result<()> {
-  if rows.is_empty() {
-    return Ok(());
-  }
-  let rows_per_stmt = (MAX_D1_BIND_PARAMS / col_count).max(1);
-  for chunk in rows.chunks(rows_per_stmt) {
-    let sql = build_sql(chunk.len());
-    let mut params = Vec::with_capacity(chunk.len() * col_count);
-    for row in chunk {
-      bind_row(row, &mut params);
-    }
-    statements.push((label, db.prepare(sql).bind(&params)?));
-  }
-  Ok(())
-}
-
-fn push_chunked_inserts<T>(
-  db: &ProviderDb,
-  statements: &mut Vec<(&'static str, D1PreparedStatement)>,
-  label: &'static str,
-  table: &str,
-  columns: &[&str],
-  rows: &[T],
-  bind_row: impl FnMut(&T, &mut Vec<JsValue>),
-) -> Result<()> {
-  push_chunked_statements(db, statements, label, columns.len(), rows, |len| multi_row_insert_sql(table, columns, len), bind_row)
+fn json_each_upsert_stops_sql() -> &'static str {
+  "INSERT INTO stops (stop_id, stop_name, stop_lat, stop_lon, terminal_name, platform, notes) \
+   SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), \
+          json_extract(value, '$[3]'), json_extract(value, '$[4]'), json_extract(value, '$[5]'), json_extract(value, '$[6]') \
+   FROM json_each(?1) WHERE TRUE \
+   ON CONFLICT(stop_id) DO UPDATE SET \
+     stop_name = excluded.stop_name, \
+     stop_lat = CASE WHEN excluded.stop_lat IS NOT NULL AND excluded.stop_lon IS NOT NULL THEN excluded.stop_lat ELSE stops.stop_lat END, \
+     stop_lon = CASE WHEN excluded.stop_lat IS NOT NULL AND excluded.stop_lon IS NOT NULL THEN excluded.stop_lon ELSE stops.stop_lon END, \
+     terminal_name = COALESCE(excluded.terminal_name, stops.terminal_name), \
+     platform = COALESCE(excluded.platform, stops.platform), \
+     notes = COALESCE(excluded.notes, stops.notes)"
 }
 
 fn build_replace_statements(db: &ProviderDb, schedule: &NormalizedSchedule, version: &str, payload_bytes: usize) -> Result<Vec<(&'static str, D1PreparedStatement)>> {
@@ -700,113 +629,90 @@ fn build_replace_statements(db: &ProviderDb, schedule: &NormalizedSchedule, vers
     ),
   ];
 
-  const STOP_COLS: &[&str] = &["stop_id", "stop_name", "stop_lat", "stop_lon", "terminal_name", "platform", "notes"];
-  push_chunked_statements(
-    db,
-    &mut statements,
-    "upsert_stops",
-    STOP_COLS.len(),
-    &schedule.stops,
-    |len| multi_row_upsert_stops_sql(STOP_COLS, len),
-    |row, params| {
-      params.push(JsValue::from_str(&row.stop_id));
-      params.push(JsValue::from_str(&row.stop_name));
-      params.push(opt_f64_js(row.stop_lat));
-      params.push(opt_f64_js(row.stop_lon));
-      params.push(opt_str_js(row.terminal_name.as_deref()));
-      params.push(opt_str_js(row.platform.as_deref()));
-      params.push(opt_str_js(row.notes.as_deref()));
-    },
-  )?;
+  if !schedule.stops.is_empty() {
+    let rows: Vec<_> = schedule.stops.iter().map(|r| json!([r.stop_id, r.stop_name, r.stop_lat, r.stop_lon, r.terminal_name, r.platform, r.notes])).collect();
+    let payload = serde_json::to_string(&rows)?;
+    statements.push(("upsert_stops", db.prepare(json_each_upsert_stops_sql()).bind(&[JsValue::from_str(&payload)])?));
+  }
 
-  push_chunked_inserts(
-    db,
-    &mut statements,
-    "insert_routes",
-    "routes",
-    &["operator_id", "route_id", "route_short_name", "route_long_name", "origin_stop_id", "destination_stop_id", "route_color", "duration_mins", "fare", "currency", "notes"],
-    &schedule.routes,
-    |row, params| {
-      params.push(JsValue::from_str(&row.operator_id));
-      params.push(JsValue::from_str(&row.route_id));
-      params.push(opt_str_js(row.route_short_name.as_deref()));
-      params.push(JsValue::from_str(&row.route_long_name));
-      params.push(opt_str_js(row.origin_stop_id.as_deref()));
-      params.push(opt_str_js(row.destination_stop_id.as_deref()));
-      params.push(opt_str_js(row.route_color.as_deref()));
-      params.push(opt_i64_js(row.duration_mins));
-      params.push(opt_f64_js(row.fare));
-      params.push(opt_str_js(row.currency.as_deref()));
-      params.push(opt_str_js(row.notes.as_deref()));
-    },
-  )?;
+  if !schedule.routes.is_empty() {
+    let sql = json_each_insert_sql(
+      "routes",
+      &["operator_id", "route_id", "route_short_name", "route_long_name", "origin_stop_id", "destination_stop_id", "route_color", "duration_mins", "fare", "currency", "notes"],
+    );
+    let rows: Vec<_> = schedule
+      .routes
+      .iter()
+      .map(|r| json!([r.operator_id, r.route_id, r.route_short_name, r.route_long_name, r.origin_stop_id, r.destination_stop_id, r.route_color, r.duration_mins, r.fare, r.currency, r.notes]))
+      .collect();
+    let payload = serde_json::to_string(&rows)?;
+    statements.push(("insert_routes", db.prepare(sql).bind(&[JsValue::from_str(&payload)])?));
+  }
 
-  push_chunked_inserts(
-    db,
-    &mut statements,
-    "insert_route_stops",
-    "route_stops",
-    &["operator_id", "route_id", "stop_sequence", "stop_id", "offset_mins", "fare_from_origin", "platform", "notes"],
-    &schedule.route_stops,
-    |row, params| {
-      params.push(JsValue::from_str(&row.operator_id));
-      params.push(JsValue::from_str(&row.route_id));
-      params.push(JsValue::from_f64(row.stop_sequence as f64));
-      params.push(JsValue::from_str(&row.stop_id));
-      params.push(opt_i64_js(row.offset_mins));
-      params.push(opt_f64_js(row.fare_from_origin));
-      params.push(opt_str_js(row.platform.as_deref()));
-      params.push(opt_str_js(row.notes.as_deref()));
-    },
-  )?;
+  if !schedule.route_stops.is_empty() {
+    let sql = json_each_insert_sql("route_stops", &["operator_id", "route_id", "stop_sequence", "stop_id", "offset_mins", "fare_from_origin", "platform", "notes"]);
+    let rows: Vec<_> = schedule.route_stops.iter().map(|r| json!([r.operator_id, r.route_id, r.stop_sequence, r.stop_id, r.offset_mins, r.fare_from_origin, r.platform, r.notes])).collect();
+    let payload = serde_json::to_string(&rows)?;
+    statements.push(("insert_route_stops", db.prepare(sql).bind(&[JsValue::from_str(&payload)])?));
+  }
 
-  push_chunked_inserts(
-    db,
-    &mut statements,
-    "insert_departures",
-    "departures",
-    &[
-      "operator_id",
-      "route_id",
-      "departure_id",
-      "departure_time",
-      "arrival_time",
-      "duration_mins",
-      "monday",
-      "tuesday",
-      "wednesday",
-      "thursday",
-      "friday",
-      "saturday",
-      "sunday",
-      "start_date",
-      "end_date",
-      "fare",
-      "currency",
-      "bus_type",
-      "platform",
-      "notes",
-    ],
-    &schedule.departures,
-    |row, params| {
-      params.push(JsValue::from_str(&row.operator_id));
-      params.push(JsValue::from_str(&row.route_id));
-      params.push(JsValue::from_str(&row.departure_id));
-      params.push(JsValue::from_str(&row.departure_time));
-      params.push(opt_str_js(row.arrival_time.as_deref()));
-      params.push(opt_i64_js(row.duration_mins));
-      for day in row.days {
-        params.push(JsValue::from_f64(if day { 1.0 } else { 0.0 }));
-      }
-      params.push(JsValue::from_f64(row.start_date as f64));
-      params.push(JsValue::from_f64(row.end_date as f64));
-      params.push(opt_f64_js(row.fare));
-      params.push(opt_str_js(row.currency.as_deref()));
-      params.push(opt_str_js(row.bus_type.as_deref()));
-      params.push(opt_str_js(row.platform.as_deref()));
-      params.push(opt_str_js(row.notes.as_deref()));
-    },
-  )?;
+  if !schedule.departures.is_empty() {
+    let sql = json_each_insert_sql(
+      "departures",
+      &[
+        "operator_id",
+        "route_id",
+        "departure_id",
+        "departure_time",
+        "arrival_time",
+        "duration_mins",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "start_date",
+        "end_date",
+        "fare",
+        "currency",
+        "bus_type",
+        "platform",
+        "notes",
+      ],
+    );
+    let rows: Vec<_> = schedule
+      .departures
+      .iter()
+      .map(|r| {
+        json!([
+          r.operator_id,
+          r.route_id,
+          r.departure_id,
+          r.departure_time,
+          r.arrival_time,
+          r.duration_mins,
+          i32::from(r.days[0]),
+          i32::from(r.days[1]),
+          i32::from(r.days[2]),
+          i32::from(r.days[3]),
+          i32::from(r.days[4]),
+          i32::from(r.days[5]),
+          i32::from(r.days[6]),
+          r.start_date,
+          r.end_date,
+          r.fare,
+          r.currency,
+          r.bus_type,
+          r.platform,
+          r.notes
+        ])
+      })
+      .collect();
+    let payload = serde_json::to_string(&rows)?;
+    statements.push(("insert_departures", db.prepare(sql).bind(&[JsValue::from_str(&payload)])?));
+  }
 
   let progress_file = format!("{}.json", op.operator_id);
   statements.push((
@@ -820,12 +726,13 @@ fn build_replace_statements(db: &ProviderDb, schedule: &NormalizedSchedule, vers
   ));
 
   let version_tag = format!("{}:{version}", op.operator_id);
+  statements.push(("clear_dataset_versions", db.prepare("DELETE FROM \"0_dataset_versions\"")));
   statements.push(("insert_dataset_versions", db.prepare("INSERT INTO \"0_dataset_versions\" (ETag) VALUES (?1)").bind(&[JsValue::from_str(&version_tag)])?));
 
   Ok(statements)
 }
 
-pub async fn handle(req: &mut Request, env: &Env, url: &Url, provider: &str) -> Result<Response> {
+pub async fn handle(req: &mut Request, env: &Env, ctx: Context, url: &Url, provider: &str) -> Result<Response> {
   if req.method() != Method::Put {
     return crate::method_not_allowed("PUT", true);
   }
@@ -885,7 +792,8 @@ pub async fn handle(req: &mut Request, env: &Env, url: &Url, provider: &str) -> 
     keys_to_purge.push(crate::map::cache_key_for_date(url, provider, None, Some(&route_id), today));
     keys_to_purge.push(crate::map::cache_key_for_date(url, provider, Some(operator_id), Some(&route_id), today));
   }
-  crate::purge_cache_keys(keys_to_purge).await;
+  keys_to_purge.truncate(MAX_CACHE_PURGE_KEYS);
+  ctx.wait_until(crate::purge_cache_keys(keys_to_purge));
 
   let response = UploadResponse {
     provider: provider.to_ascii_lowercase(),

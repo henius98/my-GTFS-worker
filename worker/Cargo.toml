@@ -16,6 +16,9 @@ serde_json.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 chrono-tz = "0.10"
 
+[build-dependencies]
+toml_edit = "0.25.20"
+
 [package.metadata.wasm-pack.profile.custom]
 wasm-opt = ["-Oz"]
 

@@ -221,19 +221,42 @@ pub async fn fetch_route(mut req: Request, env: Env, ctx: Context) -> Result<Res
     response.headers_mut().set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Key")?;
     response
   } else {
-    let result = match (segments.next(), segments.next(), segments.next(), segments.next()) {
+    let seg0 = segments.next();
+    let seg1 = segments.next();
+    let seg2 = segments.next();
+    let seg3 = segments.next();
+    let cache_tag = if req.method() == Method::Get
+      && let (Some(provider), Some(route)) = (seg0, seg1)
+      && !provider.is_empty()
+      && matches!(route, "status" | "busyness" | "map" | "route-adjustments" | "data")
+    {
+      let p = provider.to_ascii_lowercase();
+      Some(format!("{p},{p}:{route}"))
+    } else {
+      None
+    };
+    let result = match (seg0, seg1, seg2, seg3) {
       (Some(provider), Some("status"), None, None) => status::handle(&req, &env, ctx, &url, provider).await,
       (Some(provider), Some("busyness"), None, None) => busyness::handle(&req, &env, ctx, &url, provider).await,
       (Some(provider), Some("map"), None, None) => map::handle(&req, &env, ctx, &url, provider).await,
       (Some(provider), Some("route-adjustments"), None, None) => route_adjustments::handle(&mut req, &env, ctx, &url, provider).await,
       (Some(provider), Some("sql"), None, None) => sql::handle(&mut req, &env, provider).await,
-      (Some(provider), Some("schedule"), None, None) => schedule::handle(&mut req, &env, &url, provider).await,
+      (Some(provider), Some("schedule"), None, None) => schedule::handle(&mut req, &env, ctx, &url, provider).await,
       (Some(provider), Some("data"), Some(table_name), None) => data::handle(&req, &env, &url, provider, table_name).await,
       (Some(""), None, None, None) | (None, None, None, None) => Response::ok("Worker is running. Use /<provider>/status to check GTFS import progress."),
       _ => Response::error("Not Found", 404),
     };
     match result {
-      Ok(response) => response,
+      Ok(mut response) => {
+        if let Some(tag) = cache_tag
+          && response.status_code() == 200
+        {
+          let headers = response.headers().clone();
+          headers.set("Cache-Tag", &tag)?;
+          response = response.with_headers(headers);
+        }
+        response
+      }
       Err(err) => {
         if is_d1_row_read_limit_error(&err) {
           worker::console_warn!("D1 row read limit exceeded: {err}");

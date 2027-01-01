@@ -183,13 +183,13 @@ fn validates_operator_dates_coords_fares_duplicates_and_row_overflow() -> std::r
 }
 
 #[test]
-fn builds_multi_row_insert_sql_and_deterministic_version_hash() {
+fn builds_json_each_insert_sql_and_deterministic_version_hash() {
   assert_eq!(
-    multi_row_insert_sql("routes", &["operator_id", "route_id", "route_long_name"], 2),
-    "INSERT OR REPLACE INTO routes (operator_id, route_id, route_long_name) VALUES (?1, ?2, ?3), (?4, ?5, ?6)"
+    json_each_insert_sql("routes", &["operator_id", "route_id", "route_long_name"]),
+    "INSERT OR REPLACE INTO routes (operator_id, route_id, route_long_name) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each(?1)"
   );
-  let stop_upsert = multi_row_upsert_stops_sql(&["stop_id", "stop_name", "stop_lat", "stop_lon", "terminal_name", "platform", "notes"], 1);
-  assert!(stop_upsert.contains("ON CONFLICT(stop_id) DO UPDATE SET") && stop_upsert.contains("COALESCE(excluded.terminal_name, stops.terminal_name)"));
+  let stop_upsert = json_each_upsert_stops_sql();
+  assert!(stop_upsert.contains("FROM json_each(?1) WHERE TRUE ON CONFLICT(stop_id) DO UPDATE SET") && stop_upsert.contains("COALESCE(excluded.terminal_name, stops.terminal_name)"));
   assert_eq!(fnv1a_hex(b"hello"), fnv1a_hex(b"hello"));
   assert_ne!(fnv1a_hex(b"hello"), fnv1a_hex(b"world"));
   assert_eq!(fnv1a_hex(b"hello").len(), 16);

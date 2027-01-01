@@ -270,9 +270,10 @@ async fn prepare_provider_skips_on_304_when_complete_and_refetches_when_incomple
   let stops_crc = format!("{:08x}", reader.by_name("stops.txt")?.crc32());
 
   // 304 Not Modified with all files complete -> skips without downloading.
+  let stored_v1 = normalize::versioned_dataset_etag("ktmb", "\"v1\"");
   let transport1 = InMemoryTransport::new();
   transport1.set_database_info(D1DatabaseInfo { name: "gtfs-ktmb".to_owned(), file_size: 10 }, 1);
-  transport1.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "ETag": "\"v1\"" })])]);
+  transport1.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "ETag": stored_v1 })])]);
   transport1.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "FileName": "stops.txt", "CRC": stops_crc, "LastProcessedLine": 1, "LastProcessedByte": 27, "Status": 0 })])]);
   let client1 = D1Client::with_in_memory(transport1.clone(), 100, 100);
   let rotator1 = test_rotator(client1.clone(), "unused.toml", 1_000, 10);
@@ -286,7 +287,7 @@ async fn prepare_provider_skips_on_304_when_complete_and_refetches_when_incomple
   // 304 Not Modified with incomplete files -> refetches unconditionally and reuses the single 0_import_progress query.
   let transport2 = InMemoryTransport::new();
   transport2.set_database_info(D1DatabaseInfo { name: "gtfs-ktmb".to_owned(), file_size: 10 }, 1);
-  transport2.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "ETag": "\"v1\"" })])]);
+  transport2.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "ETag": stored_v1 })])]);
   transport2.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "FileName": "stops.txt", "CRC": stops_crc, "LastProcessedLine": 0, "LastProcessedByte": 0, "Status": 1 })])]);
   let client2 = D1Client::with_in_memory(transport2.clone(), 100, 100);
   let rotator2 = test_rotator(client2.clone(), "unused.toml", 1_000, 10);
@@ -348,7 +349,7 @@ async fn prepare_provider_creates_staging_cleans_orphans_and_reuses_staged_files
     serde_json::json!({ "FileName": "stops.txt", "CRC": stops_crc, "LastProcessedLine": 1, "LastProcessedByte": 27, "Status": 0 }),
     serde_json::json!({ "FileName": "routes.txt", "CRC": routes_crc, "LastProcessedLine": 1, "LastProcessedByte": 35, "Status": 0 }),
   ])]);
-  transport2.push_query_response(vec![ok_write_result(1)]); // set_dataset_version
+  transport2.push_query_response(vec![ok_write_result(0), ok_write_result(1)]); // set_dataset_version (delete + insert)
   let client2 = D1Client::with_in_memory(transport2.clone(), 100, 100);
   let rotator2 = test_rotator(client2.clone(), "unused.toml", 1_000, 10);
   let fetcher2 = InMemoryFeedFetcher::new();
@@ -357,7 +358,8 @@ async fn prepare_provider_creates_staging_cleans_orphans_and_reuses_staged_files
 
   let (_, skipped) = prepare_provider(&client2, &rotator2, &feed_store2, test_provider("ktmb", "db-ktmb")).await?;
   assert!(skipped.is_none());
-  assert!(transport2.recorded_queries().iter().any(|query| query.sql.starts_with("INSERT INTO \"0_dataset_versions\"") && query.params == vec![serde_json::json!("etag-2")]));
+  let expected_etag2 = normalize::versioned_dataset_etag("ktmb", "etag-2");
+  assert!(transport2.recorded_queries().iter().any(|query| query.sql.starts_with("INSERT INTO \"0_dataset_versions\"") && query.params == vec![serde_json::json!(expected_etag2)]));
   Ok(())
 }
 
@@ -567,7 +569,7 @@ async fn prepare_provider_normalizes_rapid_rail_kl_feed_before_crc_discovery() -
 
   let prepared = prepare_provider(&client, &rotator, &feed_store, test_provider("rapid-rail-kl", "db-rrkl")).await?.1.ok_or("expected prepared rapid-rail-kl provider")?;
   assert_eq!(fetcher.recorded_requests(), vec![RecordedFeedRequest { url: "https://example.invalid/rapid-rail-kl".to_owned(), if_none_match: None }]);
-  assert_eq!(prepared.download.remote_etag, "\"etag-rrkl\"+norm-v1");
+  assert_eq!(prepared.download.remote_etag, normalize::versioned_dataset_etag("rapid-rail-kl", "\"etag-rrkl\""));
   let normalized_disk_size = std::fs::metadata(prepared.download.file.path())?.len();
   assert_eq!(storage.used_bytes(), normalized_disk_size);
 
@@ -588,7 +590,8 @@ async fn prepare_provider_normalizes_rapid_rail_kl_feed_before_crc_discovery() -
   // Case 2: Once the versioned ETag is stored, prepare_provider sends raw If-None-Match and skips on 304.
   let transport2 = InMemoryTransport::new();
   transport2.set_database_info(D1DatabaseInfo { name: "gtfs-rapid-rail-kl".to_owned(), file_size: 1024 }, 1);
-  transport2.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "ETag": "\"etag-rrkl\"+norm-v1" })])]);
+  let stored_rrkl_etag = normalize::versioned_dataset_etag("rapid-rail-kl", "\"etag-rrkl\"");
+  transport2.push_query_response(vec![ok_rows_result(vec![serde_json::json!({ "ETag": stored_rrkl_etag })])]);
   transport2.push_query_response(vec![ok_rows_result(vec![serde_json::json!({
     "FileName": "routes.txt",
     "CRC": normalized_crc,

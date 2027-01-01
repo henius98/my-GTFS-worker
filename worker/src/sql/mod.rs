@@ -10,6 +10,7 @@ mod sql_strings;
 use sql_strings::strip_sql_strings;
 
 const QUERY_SQL: &str = include_str!("query.sql");
+const MAX_SQL_BODY_BYTES: usize = 100_000;
 
 fn build_wrapped_query(sql: &str, max_rows: u32) -> String {
   QUERY_SQL.trim_end().replace("__LIMIT__", &max_rows.to_string()).replace("__SQL__", sql)
@@ -24,8 +25,22 @@ pub async fn handle(req: &mut Request, env: &Env, provider: &str) -> Result<Resp
     return Ok(auth_response);
   }
 
-  let sql = req.text().await?;
-  let sql = sql.trim();
+  if let Some(raw_len) = req.headers().get("Content-Length").ok().flatten()
+    && let Ok(content_len) = raw_len.trim().parse::<usize>()
+    && content_len > MAX_SQL_BODY_BYTES
+  {
+    return Response::error(format!("SQL query exceeds maximum size of {MAX_SQL_BODY_BYTES} bytes"), 413);
+  }
+
+  let body_bytes = req.bytes().await?;
+  if body_bytes.len() > MAX_SQL_BODY_BYTES {
+    return Response::error(format!("SQL query exceeds maximum size of {MAX_SQL_BODY_BYTES} bytes"), 413);
+  }
+
+  let Ok(raw_sql) = String::from_utf8(body_bytes) else {
+    return Response::error("SQL query must be valid UTF-8", 400);
+  };
+  let sql = raw_sql.trim();
   let sql = sql.strip_suffix(';').unwrap_or(sql).trim_end();
   if sql.is_empty() {
     return Response::error("SQL query is required", 400);

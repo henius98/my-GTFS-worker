@@ -161,29 +161,40 @@ pub(crate) fn tag_etag_version(raw_etag: &str, version: &str) -> String {
   format!("{raw_etag}{VERSION_SEPARATOR}{version}")
 }
 
+pub(crate) fn dataset_version_tag(provider_name: &str) -> Option<String> {
+  let norm = normalization_version(provider_name);
+  let schema = crate::schema::SchemaCatalog::provider_schema_hash(provider_name);
+  match (norm, schema) {
+    (Some(n), Some(s)) => Some(format!("{n}-s{s}")),
+    (Some(n), None) => Some(n.to_owned()),
+    (None, Some(s)) => Some(format!("s{s}")),
+    (None, None) => None,
+  }
+}
+
 /// Returns the HTTP `If-None-Match` ETag to send for a provider.
 ///
-/// For normalized providers, only a stored version tagged with the current
-/// normalization version enables conditional 304 skips; older unversioned
-/// ETags force one unconditional fetch so the database is normalized.
+/// Only a stored version tagged with the current normalization and schema
+/// version enables conditional 304 skips; older or changed tags force one
+/// unconditional fetch so the database picks up schema or normalizer updates.
 pub(crate) fn conditional_etag<'a>(provider_name: &str, stored_etag: &'a str) -> Option<&'a str> {
   if stored_etag.is_empty() {
     return None;
   }
-  let Some(version) = normalization_version(provider_name) else {
+  let Some(version) = dataset_version_tag(provider_name) else {
     return Some(stored_etag);
   };
-  strip_etag_version(stored_etag, version)
+  strip_etag_version(stored_etag, &version)
 }
 
-/// Tags a non-empty remote ETag with the provider's normalization version so
-/// future normalizer updates trigger a one-time re-sync without breaking 304 caching.
+/// Tags a non-empty remote ETag with the provider's normalization and schema
+/// version so future updates trigger a one-time re-sync without breaking 304 caching.
 pub(crate) fn versioned_dataset_etag(provider_name: &str, remote_etag: &str) -> String {
   if remote_etag.is_empty() {
     return String::new();
   }
-  match normalization_version(provider_name) {
-    Some(version) => tag_etag_version(remote_etag, version),
+  match dataset_version_tag(provider_name) {
+    Some(version) => tag_etag_version(remote_etag, &version),
     None => remote_etag.to_owned(),
   }
 }

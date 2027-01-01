@@ -302,3 +302,27 @@ fn timetable_map_queries_isolate_operators_sharing_route_id_and_filter_by_date()
   assert_eq!(fri_deps, vec![("cpo".into(), "cpo-1".into()), ("trans".into(), "trans-1".into())]);
   Ok(())
 }
+
+#[test]
+fn rapid_rail_kl_fallback_segment_queries_handle_stops_route_id_column() -> CheckResult {
+  let db = Connection::open_in_memory()?;
+  db.execute_batch(&fs::read_to_string(root().join("migrations/rapid-rail-kl/0_gtfs_schema.sql"))?)?;
+  db.execute("INSERT INTO routes (route_id) VALUES ('AG')", [])?;
+  db.execute("INSERT INTO stops (stop_id, stop_name, stop_lat, stop_lon, route_id) VALUES ('AG11', 'Chan Sow Lin', 3.128, 101.715, 'AG'), ('AG12', 'Miharja', 3.121, 101.718, 'AG')", [])?;
+  db.execute("INSERT INTO calendar (service_id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date) VALUES ('ALL', 1, 1, 1, 1, 1, 1, 1, 20260101, 20271231)", [])?;
+  db.execute("INSERT INTO trips (route_id, service_id, trip_id, direction_id) VALUES ('AG', 'ALL', 'T1', 0)", [])?;
+  db.execute(
+    "INSERT INTO stop_times (route_id, direction_id, trip_id, stop_id, stop_sequence, arrival_time, departure_time) VALUES ('AG', 0, 'T1', 'AG11', 1, '06:00:00', '06:00:18'), ('AG', 0, 'T1', 'AG12', 2, '06:02:00', '06:02:18')",
+    [],
+  )?;
+
+  let active_services = map_sql("active_services_calendar.sql")?.trim_end().replace("__WEEKDAY__", "monday").replace("__DATE__", "20260921");
+  let all_sql = sql_render::render_segments_and_stops_sql(&map_sql("segments_and_stops.sql")?, &active_services, true);
+  let all_rows = db.prepare(&all_sql)?.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+  assert_eq!(all_rows, vec!["segment", "stop", "stop"]);
+
+  let by_route_sql = sql_render::render_segments_and_stops_by_route_sql(&map_sql("segments_and_stops_by_route.sql")?, true);
+  let by_route_rows = db.prepare(&by_route_sql)?.query_map(params![r#"[["AG","T1"]]"#], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+  assert_eq!(by_route_rows, vec!["segment", "stop", "stop"]);
+  Ok(())
+}

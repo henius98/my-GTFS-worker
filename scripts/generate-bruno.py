@@ -3,7 +3,10 @@
 
 from pathlib import Path
 import re
-import tomllib
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from providers_config import load_and_validate_providers
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,27 +168,16 @@ def sync_provider_scoped_bruno_folders(provider_accounts: dict[str, str], multi_
 
 
 def main():
-  with (ROOT / "providers.toml").open("rb") as source:
-    config = tomllib.load(source)
+  config = load_and_validate_providers(ROOT / "providers.toml")
   accounts = config.get("accounts", [])
-  if not accounts:
-    raise ValueError("providers.toml must define at least one [[accounts]] entry")
-  account_names = {str(a.get("name", "")).strip() for a in accounts if str(a.get("name", "")).strip()}
-  if len(account_names) != len(accounts):
-    raise ValueError("Every [[accounts]] entry in providers.toml must define a unique non-empty name")
   multi_account = len(accounts) > 1
   sync_bruno_environments(accounts)
   providers = config.get("providers", [])
   manual_providers = config.get("manual_providers", [])
-  provider_accounts: dict[str, str] = {}
-  for entry in providers + manual_providers:
-    entry_name = str(entry.get("name", "")).strip()
-    entry_account = str(entry.get("account", "")).strip()
-    if not entry_name:
-      raise ValueError("Every provider entry in providers.toml must define a non-empty name")
-    if entry_account not in account_names:
-      raise ValueError(f"Provider '{entry_name}' references missing or unknown account '{entry_account}' in providers.toml")
-    provider_accounts[entry_name] = entry_account
+  provider_accounts: dict[str, str] = {
+    str(entry.get("name", "")).strip(): str(entry.get("account", "")).strip()
+    for entry in providers + manual_providers
+  }
   sync_provider_scoped_bruno_folders(provider_accounts, multi_account)
 
   STATUS_OUTPUT.mkdir(parents=True, exist_ok=True)
