@@ -229,39 +229,42 @@ fn feed_cache_paths(provider_name: &str) -> Option<(std::path::PathBuf, std::pat
   Some((base.join(format!("{provider_name}.zip")), base.join(format!("{provider_name}.etag"))))
 }
 
-fn save_feed_snapshot(provider_name: &str, src_zip: &std::path::Path, etag: &str) {
+async fn save_feed_snapshot(provider_name: &str, src_zip: std::path::PathBuf, etag: String) {
   let Some((zip_path, etag_path)) = feed_cache_paths(provider_name) else {
     return;
   };
-  if let Some(parent) = zip_path.parent() {
-    let _ = std::fs::create_dir_all(parent);
-  }
-  if std::fs::copy(src_zip, &zip_path).is_ok() {
-    let _ = std::fs::write(&etag_path, etag);
-  }
+  let _ = tokio::task::spawn_blocking(move || {
+    if let Some(parent) = zip_path.parent() {
+      let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::copy(&src_zip, &zip_path).is_ok() && std::fs::write(&etag_path, etag).is_err() {
+      let _ = std::fs::remove_file(&zip_path);
+    }
+  })
+  .await;
 }
 
-fn clear_feed_snapshot(provider_name: &str) {
+async fn clear_feed_snapshot(provider_name: &str) {
   if let Some((zip_path, etag_path)) = feed_cache_paths(provider_name) {
-    let _ = std::fs::remove_file(zip_path);
-    let _ = std::fs::remove_file(etag_path);
+    let _ = tokio::fs::remove_file(zip_path).await;
+    let _ = tokio::fs::remove_file(etag_path).await;
   }
 }
 
 async fn download_provider_feed(d1_client: &D1Client, feed_store: &FeedStore, provider: &ProviderConfig) -> Result<Option<FeedDownloadResult>, ProcessorError> {
   if let Some((zip_path, etag_path)) = feed_cache_paths(&provider.name)
-    && zip_path.is_file()
+    && tokio::fs::try_exists(&zip_path).await.unwrap_or(false)
   {
     let progress_rows = d1_client.get_files_progress(&provider.database_id).await?;
     let has_incomplete = progress_rows.iter().any(|row| row.status != FileImportStatus::Completed);
     if has_incomplete {
-      let cached_etag = std::fs::read_to_string(&etag_path).unwrap_or_default();
+      let cached_etag = tokio::fs::read_to_string(&etag_path).await.unwrap_or_default();
       if let Some(download) = feed_store.load_cached_snapshot(&zip_path, cached_etag).await? {
         println!("[{}] Reusing cached in-progress GTFS snapshot ({} bytes)", provider.name, download.size);
         return Ok(Some((download, Some(progress_rows))));
       }
     } else {
-      clear_feed_snapshot(&provider.name);
+      clear_feed_snapshot(&provider.name).await;
     }
   }
   let target_url = format!("{}{}", provider.static_url, provider.static_provider);
@@ -452,7 +455,7 @@ pub(crate) async fn process_prepared_provider(
     match d1_client.commit_provider_swap(&provider.database_id, &swaps, remote_etag).await {
       Ok(()) => {
         staged_files.clear();
-        clear_feed_snapshot(&provider.name);
+        clear_feed_snapshot(&provider.name).await;
       }
       Err(error @ D1Error::WriteBudgetExhausted { .. }) => {
         println!("[{}] Deferred atomic table swap due to write budget: {error}", provider.name);
@@ -466,7 +469,7 @@ pub(crate) async fn process_prepared_provider(
   println!("[{}] Completed run. Processed {} logical rows from a {}-row allocation.", provider.name, rows_processed, max_rows);
   let remaining = (!remaining_files.is_empty() || !staged_files.is_empty()).then_some(PreparedProvider { provider, download, files: remaining_files, staged_files });
   if let Some(ref rem) = remaining {
-    save_feed_snapshot(rem.name(), rem.download.file.path(), &rem.download.remote_etag);
+    save_feed_snapshot(rem.name(), rem.download.file.path().to_path_buf(), rem.download.remote_etag.clone()).await;
   }
   Ok(WaveStepOutcome { remaining, rows_processed, write_budget_exhausted, shutdown_requested })
 }

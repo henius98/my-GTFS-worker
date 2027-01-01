@@ -9,6 +9,9 @@ use crate::database;
 
 pub(crate) mod schema;
 
+// D1 caps bound parameters at 100 per query; reserve 2 for LIMIT and OFFSET.
+const MAX_FILTER_PARAMS: usize = 98;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RangeBounds<'a> {
   pub begin: Option<&'a str>,
@@ -320,8 +323,8 @@ pub async fn handle(req: &Request, env: &Env, url: &Url, provider: &str, table_n
     }
   }
 
-  if filter_clauses.len() > 98 {
-    return Response::error("Too many filter parameters; maximum is 98", 400);
+  if filter_clauses.len() > MAX_FILTER_PARAMS {
+    return Response::error(format!("Too many filter parameters; maximum is {MAX_FILTER_PARAMS}"), 400);
   }
 
   let mut sort_clauses = Vec::new();
