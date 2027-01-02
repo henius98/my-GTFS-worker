@@ -28,6 +28,14 @@ pub(crate) fn has_route_time_adjustments(provider: &str) -> bool {
   has_column(provider, "route_time_adjustments", "adjustment_secs")
 }
 
+pub(crate) fn has_gtfs_v2_fares(provider: &str) -> bool {
+  has_column(provider, "fare_leg_rules", "fare_product_id") && has_column(provider, "fare_products", "amount") && has_column(provider, "stop_areas", "stop_id")
+}
+
+pub(crate) fn has_custom_fares(provider: &str) -> bool {
+  has_column(provider, "custom_fares", "amount")
+}
+
 #[cfg(test)]
 #[path = "../../../test/unit/worker/data/schema.rs"]
 mod tests;

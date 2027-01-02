@@ -12,9 +12,17 @@
     "WORKER_MAP_CACHE_EXPIRE_TIME": "05:00",
     "WORKER_DEFAULT_TIMEZONE": "Asia/Kuala_Lumpur",
     "WORKER_SCHEDULE_MAX_BYTES": "1048576",
-    "WORKER_SCHEDULE_MAX_ROWS": "5000"
+    "WORKER_SCHEDULE_MAX_ROWS": "5000",
+    "WORKER_FARES_MAX_BYTES": "1048576",
+    "WORKER_FARES_MAX_ROWS": "10000"
   },
   "d1_databases": [
+    {
+      "binding": "DB_MYBAS_JOHOR",
+      "database_name": "gtfs-worker-mybas-johor-test",
+      "database_id": "00000000-0000-0000-0000-000000000010",
+      "migrations_dir": "../../migrations/mybas-johor"
+    },
     {
       "binding": "DB_KTMB",
       "database_name": "gtfs-worker-test",
@@ -51,7 +59,9 @@
         "WORKER_DEFAULT_TIMEZONE": "Asia/Kuala_Lumpur",
         "WORKER_ADMIN_KEY": "test-secret",
         "WORKER_SCHEDULE_MAX_BYTES": "256",
-        "WORKER_SCHEDULE_MAX_ROWS": "10"
+        "WORKER_SCHEDULE_MAX_ROWS": "10",
+        "WORKER_FARES_MAX_BYTES": "512",
+        "WORKER_FARES_MAX_ROWS": "10"
       },
       "d1_databases": [
         {
@@ -78,7 +88,9 @@
         "WORKER_DEFAULT_TIMEZONE": "Asia/Kuala_Lumpur",
         "WORKER_ALLOW_ANONYMOUS_SQL": "true",
         "WORKER_SCHEDULE_MAX_BYTES": "1048576",
-        "WORKER_SCHEDULE_MAX_ROWS": "5000"
+        "WORKER_SCHEDULE_MAX_ROWS": "5000",
+        "WORKER_FARES_MAX_BYTES": "1048576",
+        "WORKER_FARES_MAX_ROWS": "10000"
       },
       "d1_databases": [
         {

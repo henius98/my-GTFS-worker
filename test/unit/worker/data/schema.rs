@@ -15,7 +15,8 @@ fn static_schemas_check_columns() {
   assert!(has_column("ktmb", "stops", "stop_id"));
   assert!(has_column("ktmb", "STOPS", "stop_id"));
   assert!(!has_column("ktmb", "stops", "nonexistent_col"));
-  assert!(!has_column("ktmb", "trips", "trip_headsign"));
+  assert!(has_column("ktmb", "trips", "trip_headsign"));
+  assert!(!has_column("ktmb", "trips", "shape_id"));
   assert!(has_column("rapid-bus-kl", "trips", "trip_headsign"));
   assert!(has_column("rapid-bus-kl", "frequencies", "trip_id"));
   assert!(!has_column("ktmb", "frequencies", "trip_id"));
@@ -59,4 +60,18 @@ fn route_time_adjustments_detection_matches_provider_schemas() {
   for provider in ["ktmb", "mybas-johor", "rapid-bus-kl", "rapid-bus-mrtfeeder", "rapid-bus-penang", "intercity-bus", "unknown-provider"] {
     assert!(!has_route_time_adjustments(provider), "{provider}");
   }
+}
+
+#[test]
+fn fare_backend_detection_matches_provider_schemas() {
+  assert!(has_gtfs_v2_fares("mybas-johor"));
+  assert!(has_gtfs_v2_fares("MYBAS-JOHOR"));
+  assert!(!has_custom_fares("mybas-johor"));
+  assert!(!has_custom_fares("intercity-bus"));
+  assert!(!has_gtfs_v2_fares("intercity-bus"));
+  for provider in ["ktmb", "rapid-rail-kl", "rapid-bus-kl", "rapid-bus-mrtfeeder", "rapid-bus-penang"] {
+    assert!(has_custom_fares(provider), "{provider}");
+    assert!(!has_gtfs_v2_fares(provider), "{provider}");
+  }
+  assert!(!has_custom_fares("unknown-provider"));
 }

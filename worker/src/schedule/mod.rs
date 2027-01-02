@@ -782,6 +782,9 @@ pub async fn handle(req: &mut Request, env: &Env, ctx: Context, url: &Url, provi
     return crate::json_error(500, "Failed to save schedule");
   }
 
+  let cache_control = crate::api_cache_control(env)?;
+  crate::fares::bump_cache_epoch(url, provider, &cache_control).await;
+
   let now = crate::current_time(env)?.with_timezone(&crate::default_timezone(env)?);
   let today = now.date_naive();
   let mut keys_to_purge = Vec::with_capacity(cache_route_ids.len() * 2 + 3);

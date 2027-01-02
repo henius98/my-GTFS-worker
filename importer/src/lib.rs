@@ -3,6 +3,7 @@ pub mod config;
 pub mod csv_ingest;
 pub mod d1;
 pub mod error;
+pub mod fares;
 pub mod feed;
 pub(crate) mod format;
 pub(crate) mod normalize;

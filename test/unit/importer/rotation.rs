@@ -13,7 +13,7 @@ impl Drop for TempFile {
 }
 
 fn test_rotator(client: D1Client, providers_path: impl Into<PathBuf>, threshold_bytes: u64, max_databases: usize) -> DatabaseRotator {
-  DatabaseRotator::new(client, providers_path, Arc::new(tokio::sync::Mutex::new(())), threshold_bytes, max_databases)
+  DatabaseRotator::new(client, providers_path, Arc::new(tokio::sync::Mutex::new(())), threshold_bytes, max_databases, 512 * 1024)
 }
 
 fn test_provider(name: &str, database_id: &str) -> ProviderConfig {
@@ -24,6 +24,7 @@ fn test_provider(name: &str, database_id: &str) -> ProviderConfig {
     static_url: String::new(),
     static_provider: String::new(),
     ridership_url: None,
+    fares_url: None,
     database_id: database_id.to_owned(),
   }
 }
@@ -105,11 +106,11 @@ database_id = "db-old"
   assert_eq!(happy_provider.database_id, "in-memory-uuid-1");
   assert!(happy_transport.deleted_databases().is_empty());
 
-  // Verify rotation executed only pre-split, comment-free base schema statements.
+  // Verify rotation executed pre-split, comment-free base schema statements plus the 3 custom fare copy reads.
   let recorded = happy_transport.recorded_queries();
   let expected = SchemaCatalog::base_schema_statements("ktmb").ok_or("ktmb base schema missing")?;
-  assert_eq!(recorded.len(), expected.len());
-  assert!(recorded.iter().all(|query| !query.sql.starts_with("--") && !query.sql.starts_with("empty route_id")));
+  assert_eq!(recorded.len(), expected.len() + 3);
+  assert!(recorded[..expected.len()].iter().all(|query| !query.sql.starts_with("--") && !query.sql.starts_with("empty route_id")));
 
   let updated = std::fs::read_to_string(&path)?;
   assert!(updated.parse::<toml_edit::DocumentMut>().is_ok());

@@ -36,7 +36,14 @@ const DELETE_FILE_PROGRESS_SQL: &str = include_str!("sql/delete_file_progress.sq
 const COMPLETE_FILE_PROGRESS_SQL: &str = include_str!("sql/complete_file_progress.sql");
 const UPSERT_FILE_PROGRESS_SQL: &str = include_str!("sql/upsert_file_progress.sql");
 const GET_ROUTE_TIME_ADJUSTMENTS_SQL: &str = include_str!("sql/get_route_time_adjustments.sql");
+const GET_CUSTOM_RIDER_CATEGORIES_SQL: &str = include_str!("sql/get_custom_rider_categories.sql");
+const GET_CUSTOM_FARE_MEDIA_SQL: &str = include_str!("sql/get_custom_fare_media.sql");
+const GET_CUSTOM_FARES_SQL: &str = include_str!("sql/get_custom_fares.sql");
 pub(crate) const ROUTE_TIME_ADJUSTMENTS_TABLE: &str = "route_time_adjustments";
+pub(crate) const CUSTOM_RIDER_CATEGORIES_TABLE: &str = "custom_rider_categories";
+pub(crate) const CUSTOM_FARE_MEDIA_TABLE: &str = "custom_fare_media";
+pub(crate) const CUSTOM_FARES_TABLE: &str = "custom_fares";
+const CUSTOM_FARES_ROTATION_CHUNK_ROWS: usize = 1_000;
 
 #[derive(Error, Debug)]
 pub enum D1Error {
@@ -734,6 +741,72 @@ impl D1Client {
     let query = D1Query { sql: &sql, params: vec![json_payload.into()] };
     self.metadata_batch(to_db_id, &[query], count as u64 + METADATA_STATEMENT_WRITE_RESERVE).await?;
     Ok(count)
+  }
+
+  pub(crate) async fn copy_custom_fares(&self, provider_name: &str, from_db_id: &str, to_db_id: &str, max_statement_payload_bytes: u64) -> Result<usize, D1Error> {
+    let mut total_copied = 0_usize;
+    let max_payload_bytes = usize::try_from(max_statement_payload_bytes).unwrap_or(usize::MAX);
+
+    let copy_table = |table: &'static str, sql: &'static str| async move {
+      let Some(cols) = SchemaCatalog::table_columns(provider_name, table) else {
+        return Ok(0_usize);
+      };
+      let rows = match self.select_rows(from_db_id, sql, Vec::new()).await {
+        Ok(rows) => rows,
+        Err(error) if error.to_string().to_ascii_lowercase().contains("no such table") => return Ok(0_usize),
+        Err(error) => return Err(error),
+      };
+      if rows.is_empty() {
+        return Ok(0_usize);
+      }
+      let insert_sql = SchemaCatalog::positional_insert_sql(table, cols);
+      let writes_per_row = SchemaCatalog::max_writes_per_staging_row(provider_name, table).max(1);
+      let payloads = tokio::task::spawn_blocking(move || {
+        crate::ridership::encode_statement_payloads(&rows, CUSTOM_FARES_ROTATION_CHUNK_ROWS, max_payload_bytes, |row| {
+          let mut values = Vec::with_capacity(cols.len());
+          for &col in cols {
+            values.push(row.get(col).cloned().unwrap_or(serde_json::Value::Null));
+          }
+          Ok(serde_json::Value::Array(values))
+        })
+      })
+      .await
+      .map_err(|error| D1Error::ApiError(format!("Failed to join {table} serialization task: {error}")))?
+      .map_err(|error| D1Error::ApiError(format!("Failed to serialize {table}: {error}")))?;
+
+      let mut copied = 0_usize;
+      for (json_payload, row_count) in payloads {
+        let query = D1Query { sql: &insert_sql, params: vec![json_payload.into()] };
+        self.execute_import_batch(to_db_id, &[query], row_count.saturating_mul(writes_per_row)).await?;
+        copied = copied.saturating_add(usize::try_from(row_count).unwrap_or(usize::MAX));
+      }
+      Ok(copied)
+    };
+
+    total_copied += copy_table(CUSTOM_RIDER_CATEGORIES_TABLE, GET_CUSTOM_RIDER_CATEGORIES_SQL).await?;
+    total_copied += copy_table(CUSTOM_FARE_MEDIA_TABLE, GET_CUSTOM_FARE_MEDIA_SQL).await?;
+    total_copied += copy_table(CUSTOM_FARES_TABLE, GET_CUSTOM_FARES_SQL).await?;
+
+    if total_copied > 0
+      && let Ok(progress_rows) = self.get_files_progress(from_db_id).await
+      && let Some(fares_progress) = progress_rows.iter().find(|row| row.file_name == crate::fares::FARES_PROGRESS_FILE && row.status == FileImportStatus::Completed)
+    {
+      self
+        .upsert_standalone_progress(
+          to_db_id,
+          StandaloneProgress { file: &fares_progress.file_name, crc: &fares_progress.crc, row_count: fares_progress.checkpoint.line, byte_size: fares_progress.checkpoint.byte },
+          FileImportStatus::Completed,
+        )
+        .await?;
+    }
+
+    Ok(total_copied)
+  }
+
+  pub(crate) async fn upsert_standalone_progress(&self, db_id: &str, progress: StandaloneProgress<'_>, status: FileImportStatus) -> Result<(), D1Error> {
+    let query = D1Query { sql: UPSERT_FILE_PROGRESS_SQL, params: vec![progress.file.into(), progress.crc.into(), progress.row_count.into(), progress.byte_size.into(), status.as_i64().into()] };
+    self.metadata_batch(db_id, &[query], METADATA_STATEMENT_WRITE_RESERVE).await?;
+    Ok(())
   }
 
   pub async fn delete_database(&self, db_id: &str) -> Result<(), D1Error> {

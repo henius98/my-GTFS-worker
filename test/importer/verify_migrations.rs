@@ -210,6 +210,10 @@ fn is_allowed_synthetic_db_column(provider_name: &str, table: &str, column: &str
   provider_name == "rapid-bus-mrtfeeder" && table == "agency" && column == "id"
 }
 
+fn is_allowed_non_feed_table(table: &str) -> bool {
+  matches!(table, "route_time_adjustments" | "segment_busyness" | "station_busyness" | "custom_fares" | "custom_fare_media" | "custom_rider_categories")
+}
+
 fn validate_provider(provider: &Provider, client: &Client) -> (Vec<String>, usize) {
   let name = &provider.name;
   let mut lines = vec![format!("\n## Provider: `{name}`")];
@@ -303,7 +307,7 @@ fn validate_provider(provider: &Provider, client: &Client) -> (Vec<String>, usiz
     }
     errors += 1;
   }
-  for table in expected.keys().filter(|name| !matched.contains(*name)) {
+  for table in expected.keys().filter(|name| !matched.contains(*name) && !is_allowed_non_feed_table(name)) {
     lines.push(format!("- ⚠️ Table `{table}` exists in the migration but not in the feed."));
   }
   (lines, errors)

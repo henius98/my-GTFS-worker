@@ -8,7 +8,7 @@ It handles multiple Malaysian public transport operator datasets dynamically usi
 
 **Single codebase, multiple isolated databases.** The Cargo workspace contains three crates:
 
-1. **`worker`** (`my-gtfs-worker`): A Cloudflare Worker compiled to WebAssembly (`wasm32-unknown-unknown`) that dynamically routes requests to per-provider D1 bindings (`DB_<PROVIDER>`), exposing `/`, `/<provider>/status`, `/<provider>/data/<table>`, `/<provider>/sql`, and `/<provider>/map`.
+1. **`worker`** (`my-gtfs-worker`): A Cloudflare Worker compiled to WebAssembly (`wasm32-unknown-unknown`) that dynamically routes requests to per-provider D1 bindings (`DB_<PROVIDER>`), exposing `/`, `/<provider>/status`, `/<provider>/data/<table>`, `/<provider>/sql`, `/<provider>/map`, `/<provider>/fares`, `/<provider>/busyness`, `/<provider>/route-adjustments`, and `/<provider>/schedule`.
 2. **`importer`**: A standalone CLI executed by GitHub Actions (or locally against Wrangler D1). It downloads GTFS ZIP feeds, parses CSVs in bounded blocking tasks, stages rows into `<table_name>__staging` tables via the D1 REST API, and atomically swaps live tables once every file finishes staging.
 3. **`test`** (`gtfs-checks`): Houses all unit tests (`test/unit/{importer,worker,scripts}/`), integration tests, migration/schema validators, and benchmarks.
 
@@ -110,7 +110,7 @@ my-GTFS-worker/
 
 | Crate                  | Purpose                                                                                                                                                                                                              |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `worker`               | Deploys to Cloudflare Workers. Serves `/`, `/<provider>/status`, `/<provider>/data/<table>`, `/<provider>/sql`, and `/<provider>/map` against per-provider D1 databases.                                            |
+| `worker`               | Deploys to Cloudflare Workers. Serves `/`, `/<provider>/status`, `/<provider>/data/<table>`, `/<provider>/sql`, `/<provider>/map`, `/<provider>/fares`, `/<provider>/busyness`, `/<provider>/route-adjustments`, and `/<provider>/schedule` against per-provider D1 databases. |
 | `importer`             | Runs via GitHub Actions or `pnpm import:local`. Downloads GTFS ZIPs, stages CSVs concurrently into `<table_name>__staging` tables within daily write/memory limits, tracks byte checkpoints, and atomically swaps tables. |
 | `test` (`gtfs-checks`) | Hosts all unit tests, integration tests, local Wrangler e2e suites, live-feed schema/migration validation (`verify_migrations`), and JSON/UPSERT benchmarks.                                                          |
 
@@ -361,14 +361,18 @@ Set these required Cloudflare Worker variables (missing or invalid values fail f
 | Variable                                | Example             | Purpose                                                                                             |
 | --------------------------------------- | ------------------: | --------------------------------------------------------------------------------------------------- |
 | `WORKER_CORS_ALLOW_ORIGIN`              |                 `*` | Value for the `Access-Control-Allow-Origin` response header                                         |
-| `WORKER_SQL_MAX_ROWS`                   |              `1000` | Maximum row cap for both `/data` and `/sql`                                                         |
-| `WORKER_API_CACHE_TTL_SECONDS`          |                `60` | `Cache-Control: public, max-age=<n>` lifetime in seconds for `/status` and `/data`                  |
-| `WORKER_MAP_MAX_ROUTES`                 |                `20` | Maximum distinct `route_id` values accepted in one `/map` request                                   |
+| `WORKER_SQL_MAX_ROWS`                   |              `1000` | Maximum row cap for `/data`, `/sql`, and `/fares`                                                   |
+| `WORKER_API_CACHE_TTL_SECONDS`          |                `60` | `Cache-Control: public, max-age=<n>` lifetime in seconds for `/status`, `/data`, and `/fares`       |
+| `WORKER_MAP_MAX_ROUTES`                 |                `20` | Maximum distinct `route_id` values accepted in one `/map` or `/fares` request                       |
 | `WORKER_MAP_CACHE_EXPIRE_TIME`          |             `05:00` | Daily local time (`HH:MM` in `WORKER_DEFAULT_TIMEZONE`) when `/map` edge cache expires              |
 | `WORKER_DEFAULT_TIMEZONE`               | `Asia/Kuala_Lumpur` | Default IANA timezone for Worker date and cache-expiry calculations                                 |
+| `WORKER_FARES_MAX_BYTES`                |           `1048576` | Maximum request body size in bytes for `PUT /<provider>/fares`                                      |
+| `WORKER_FARES_MAX_ROWS`                 |             `10000` | Maximum total rows (`rider_categories` + `fare_media` + `fares`) for `PUT /<provider>/fares`        |
+| `WORKER_SCHEDULE_MAX_BYTES`             |           `1048576` | Maximum request body size in bytes for `PUT /<provider>/schedule`                                   |
+| `WORKER_SCHEDULE_MAX_ROWS`              |             `20000` | Maximum total rows (`stops` + `routes` + `route_stops` + `departures`) for `PUT /<provider>/schedule` |
 
 Additional Worker variables:
-- `WORKER_ADMIN_KEY`: Required secret/var to enable `POST /<provider>/sql` (`Authorization: Bearer <key>` or `X-Admin-Key: <key>`).
+- `WORKER_ADMIN_KEY`: Required secret/var to enable `POST /<provider>/sql`, `PUT /<provider>/fares`, `PUT /<provider>/route-adjustments`, and `PUT /<provider>/schedule` (`Authorization: Bearer <key>` or `X-Admin-Key: <key>`).
 - `WORKER_ALLOW_ANONYMOUS_SQL` (`true`) / `WORKER_TEST_NOW` (RFC3339): Optional local/test-only overrides.
 
 ### Running the Importer Locally

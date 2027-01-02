@@ -37,7 +37,7 @@ struct StagedUploadOutcome {
   shutdown_requested: bool,
 }
 
-fn fnv1a_32_hex(input: &str) -> String {
+pub(crate) fn fnv1a_32_hex(input: &str) -> String {
   fnv1a_32_bytes_hex(input.as_bytes())
 }
 
@@ -200,7 +200,7 @@ fn segment_row_to_positional_json(row: &SegmentBusynessRow, columns: &[&str]) ->
   Ok(Value::Array(values))
 }
 
-fn encode_statement_payloads<T>(
+pub(crate) fn encode_statement_payloads<T>(
   rows: &[T],
   max_rows_per_stmt: usize,
   max_payload_bytes: usize,

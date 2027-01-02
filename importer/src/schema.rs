@@ -47,7 +47,11 @@ impl SchemaCatalog {
   }
 
   pub(crate) fn has_table(provider_name: &str, table_name: &str) -> bool {
-    Self::provider_schemas(provider_name).is_some_and(|tables| tables.iter().any(|(table, _)| table.eq_ignore_ascii_case(table_name)))
+    Self::table_columns(provider_name, table_name).is_some()
+  }
+
+  pub(crate) fn table_columns(provider_name: &str, table_name: &str) -> Option<&'static [&'static str]> {
+    Self::provider_schemas(provider_name)?.iter().find(|(table, _)| table.eq_ignore_ascii_case(table_name)).map(|(_, columns)| *columns)
   }
 
   pub fn base_schema_statements(provider_name: &str) -> Option<&'static [&'static str]> {

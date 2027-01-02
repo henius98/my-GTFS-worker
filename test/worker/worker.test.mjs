@@ -1865,3 +1865,248 @@ test("enforces admin auth on PUT /rapid-rail-kl/route-adjustments", async () => 
     await noKeyServer.close();
   }
 });
+
+
+test("serves GET /mybas-johor/fares (GTFS Fares v2) and rejects PUT with 403", async () => {
+  await worker.applyD1Migrations("DB_MYBAS_JOHOR");
+  const { DB_MYBAS_JOHOR: db } = await worker.getEnv();
+  await db.batch([
+    db.prepare("INSERT INTO routes (route_id, route_short_name, route_long_name) VALUES (?, ?, ?)").bind("J33CWLMYJB", "J33", "JB Sentral - Larkin"),
+    db.prepare("INSERT INTO trips (route_id, service_id, trip_id, direction_id) VALUES (?, ?, ?, ?)").bind("J33CWLMYJB", "WD", "T1", 0),
+    db.prepare("INSERT INTO stops (stop_id, stop_name) VALUES (?, ?)").bind("80000012", "JB Sentral"),
+    db.prepare("INSERT INTO stops (stop_id, stop_name) VALUES (?, ?)").bind("80000371", "Larkin Sentral"),
+    db.prepare("INSERT INTO stop_times (trip_id, stop_id, stop_sequence) VALUES (?, ?, ?)").bind("T1", "80000012", 1),
+    db.prepare("INSERT INTO stop_times (trip_id, stop_id, stop_sequence) VALUES (?, ?, ?)").bind("T1", "80000371", 2),
+    db.prepare("INSERT INTO areas (area_id, area_name) VALUES (?, ?)").bind("area_80000012", "JB Sentral"),
+    db.prepare("INSERT INTO areas (area_id, area_name) VALUES (?, ?)").bind("area_80000371", "Larkin Sentral"),
+    db.prepare("INSERT INTO stop_areas (area_id, stop_id) VALUES (?, ?)").bind("area_80000012", "80000012"),
+    db.prepare("INSERT INTO stop_areas (area_id, stop_id) VALUES (?, ?)").bind("area_80000371", "80000371"),
+    db.prepare("INSERT INTO rider_categories (rider_category_id, rider_category_name, is_default_fare_category) VALUES (?, ?, ?)").bind("Adult", "Adult", 1),
+    db.prepare("INSERT INTO rider_categories (rider_category_id, rider_category_name, is_default_fare_category) VALUES (?, ?, ?)").bind("Child", "Child", 0),
+    db.prepare("INSERT INTO fare_media (fare_media_id, fare_media_name, fare_media_type) VALUES (?, ?, ?)").bind("Card", "Manjalink Card", 2),
+    db.prepare("INSERT INTO fare_media (fare_media_id, fare_media_name, fare_media_type) VALUES (?, ?, ?)").bind("Cash", "Cash", 0),
+    db.prepare("INSERT INTO fare_products (fare_product_id, fare_product_name, amount, currency, fare_media_id, rider_category_id) VALUES (?, ?, ?, ?, ?, ?)").bind("J33CWLMYJB_12_371_Adult_Card", "J33CWLMYJB_12_371_Adult_Card", 1.4, "MYR", "Card", "Adult"),
+    db.prepare("INSERT INTO fare_products (fare_product_id, fare_product_name, amount, currency, fare_media_id, rider_category_id) VALUES (?, ?, ?, ?, ?, ?)").bind("J33CWLMYJB_12_371_Child_Cash", "J33CWLMYJB_12_371_Child_Cash", 0.7, "MYR", "Cash", "Child"),
+    db.prepare("INSERT INTO fare_leg_rules (leg_group_id, from_area_id, to_area_id, fare_product_id) VALUES (?, ?, ?, ?)").bind("BA", "area_80000012", "area_80000371", "J33CWLMYJB_12_371_Adult_Card"),
+    db.prepare("INSERT INTO fare_leg_rules (leg_group_id, from_area_id, to_area_id, fare_product_id) VALUES (?, ?, ?, ?)").bind("BA", "area_80000012", "area_80000371", "J33CWLMYJB_12_371_Child_Cash")
+  ]);
+
+  // Unfiltered GTFS v2 request is rejected with 400.
+  const unfiltered = await worker.fetch("/mybas-johor/fares");
+  assert.equal(unfiltered.status, 400);
+
+  // OD lookup returns both products with route_id extracted from fare_product_id and Cache-Tag header.
+  const odRes = await worker.fetch("/mybas-johor/fares?from_stop_id=80000012&to_stop_id=80000371");
+  assert.equal(odRes.status, 200);
+  assert.equal(odRes.headers.get("cache-control"), "public, max-age=60");
+  assert.equal(odRes.headers.get("cache-tag"), "mybas-johor,mybas-johor:fares");
+  const odBody = await odRes.json();
+  assert.equal(odBody.provider, "mybas-johor");
+  assert.equal(odBody.source, "gtfs_v2");
+  assert.equal(odBody.fares.length, 2);
+  assert.equal(odBody.fares[0].route_id, "J33CWLMYJB");
+  assert.equal(odBody.fares[0].amount, 1.4);
+  assert.equal(odBody.fares[0].rider_category.is_default, true);
+  assert.equal(odBody.fares[0].fare_media.name, "Manjalink Card");
+
+  // Case-insensitive rider_category filter works.
+  const childRes = await worker.fetch("/mybas-johor/fares?route_id=J33CWLMYJB&rider_category=child");
+  assert.equal(childRes.status, 200);
+  const childBody = await childRes.json();
+  assert.equal(childBody.fares.length, 1);
+  assert.equal(childBody.fares[0].amount, 0.7);
+
+  // PUT on feed-managed mybas-johor is rejected with 403.
+  const putForbidden = await worker.fetch("/mybas-johor/fares", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
+    body: JSON.stringify({ fares: [{ amount: 1.0 }] })
+  });
+  assert.equal(putForbidden.status, 403);
+});
+
+test("serves GET /intercity-bus/fares (timetable + intermediate subtraction) and rejects PUT with 403", async () => {
+  await worker.applyD1Migrations("DB_INTERCITY_BUS");
+  const upload = await worker.fetch("/intercity-bus/schedule", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
+    body: JSON.stringify({
+      operator: { id: "cpo", name: "Central Pahang Omnibus" },
+      currency: "MYR",
+      stops: [
+        { id: "bentong", name: "Bentong" },
+        { id: "karak", name: "Karak" },
+        { id: "gombak", name: "Gombak" },
+        { id: "pekeliling", name: "Pekeliling" }
+      ],
+      routes: [
+        {
+          id: "btg-pkl",
+          name: "Bentong - Pekeliling",
+          fare: 10.0,
+          stops: [
+            { stop_id: "bentong", offset_mins: 0, fare_from_origin: 0.0 },
+            { stop_id: "karak", offset_mins: 25, fare_from_origin: 4.5 },
+            { stop_id: "gombak", offset_mins: 55, fare_from_origin: 8.0 },
+            { stop_id: "pekeliling", offset_mins: 75, fare_from_origin: 10.0 }
+          ],
+          departures: [
+            { time: "08:00", fare: 10.0, bus_type: "Standard", days: ["mon", "thu"] },
+            { time: "09:00", fare: 12.5, bus_type: "Executive", days: ["thu"] }
+          ]
+        }
+      ]
+    })
+  });
+  assert.equal(upload.status, 200);
+
+  // Full origin-to-destination returns both bus types on Thursday (2026-09-24).
+  const fullRes = await worker.fetch("/intercity-bus/fares?from_stop_id=bentong&to_stop_id=pekeliling&date=2026-09-24");
+  assert.equal(fullRes.status, 200);
+  const fullBody = await fullRes.json();
+  assert.equal(fullBody.source, "timetable");
+  assert.deepEqual(
+    fullBody.fares.map((f) => [f.bus_type, f.amount]),
+    [
+      ["Executive", 12.5],
+      ["Standard", 10]
+    ]
+  );
+
+  // Intermediate stop pair computes 8.0 - 4.5 = 3.5.
+  const midRes = await worker.fetch("/intercity-bus/fares?from_stop_id=karak&to_stop_id=gombak");
+  assert.equal(midRes.status, 200);
+  const midBody = await midRes.json();
+  assert.equal(midBody.fares.length, 1);
+  assert.equal(midBody.fares[0].amount, 3.5);
+  assert.equal(midBody.fares[0].operator_id, "cpo");
+
+  // Off-day date returns empty array.
+  const offDayRes = await worker.fetch("/intercity-bus/fares?from_stop_id=bentong&to_stop_id=pekeliling&date=2026-09-25");
+  assert.equal(offDayRes.status, 200);
+  assert.deepEqual((await offDayRes.json()).fares, []);
+
+  // PUT on manual timetable provider is rejected with 403.
+  const putForbidden = await worker.fetch("/intercity-bus/fares", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
+    body: JSON.stringify({ fares: [{ amount: 5.0 }] })
+  });
+  assert.equal(putForbidden.status, 403);
+});
+
+test("supports PUT and GET /rapid-rail-kl/fares with specificity, deletes, validation, and auth limits", async () => {
+  await worker.applyD1Migrations("DB_RAPID_RAIL_KL");
+  const { DB_RAPID_RAIL_KL: db } = await worker.getEnv();
+  await db.batch([
+    db.prepare("INSERT INTO routes (route_id, route_short_name, route_long_name) VALUES (?, ?, ?)").bind("KJ", "KJL", "Kelana Jaya Line"),
+    db.prepare("INSERT INTO stops (stop_id, stop_name, route_id) VALUES (?, ?, ?)").bind("KJ10", "KLCC", "KJ"),
+    db.prepare("INSERT INTO stops (stop_id, stop_name, route_id) VALUES (?, ?, ?)").bind("KJ15", "KL Sentral", "KJ"),
+    db.prepare("INSERT INTO trips (route_id, service_id, trip_id, direction_id) VALUES (?, ?, ?, ?)").bind("KJ", "WD", "T1", 0),
+    db.prepare("INSERT INTO stop_times (route_id, direction_id, trip_id, stop_id, stop_sequence) VALUES (?, ?, ?, ?, ?)").bind("KJ", 0, "T1", "KJ10", 1),
+    db.prepare("INSERT INTO stop_times (route_id, direction_id, trip_id, stop_id, stop_sequence) VALUES (?, ?, ?, ?, ?)").bind("KJ", 0, "T1", "KJ15", 2)
+  ]);
+
+  // Unknown stop_id rejected with 400.
+  const badStop = await worker.fetch("/rapid-rail-kl/fares", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
+    body: JSON.stringify({
+      fares: [{ from_stop_id: "NO_SUCH_STOP", to_stop_id: "KJ15", amount: 2.0 }]
+    })
+  });
+  assert.equal(badStop.status, 400);
+
+  // Upsert network flat + route flat + network OD + route OD rules.
+  const putOk = await worker.fetch("/rapid-rail-kl/fares", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
+    body: JSON.stringify({
+      mode: "upsert",
+      currency: "MYR",
+      rider_categories: [
+        { id: "adult", name: "Adult", is_default: true },
+        { id: "concession", name: "Concession", is_default: false }
+      ],
+      fare_media: [
+        { id: "cash", name: "Cash", type: 0 },
+        { id: "cashless", name: "Cashless", type: 2 }
+      ],
+      fares: [
+        { rider_category: "adult", fare_media: "cashless", amount: 1.0 },
+        { route_id: "KJ", rider_category: "adult", fare_media: "cashless", amount: 1.5 },
+        { from_stop_id: "KJ10", to_stop_id: "KJ15", rider_category: "adult", fare_media: "cashless", amount: 2.1 },
+        { from_stop_id: "KJ10", to_stop_id: "KJ15", rider_category: "adult", fare_media: "cash", amount: 2.4 },
+        { from_stop_id: "KJ10", to_stop_id: "KJ15", rider_category: "concession", fare_media: "cashless", amount: 1.2 }
+      ]
+    })
+  });
+  assert.equal(putOk.status, 200);
+  assert.equal(putOk.headers.get("cache-control"), "no-store");
+  const putBody = await putOk.json();
+  assert.equal(putBody.counts.fares_upserted, 5);
+
+  // OD query resolves network_od (2.10) over route_flat (1.50) and network_flat (1.00).
+  const odRes = await worker.fetch("/rapid-rail-kl/fares?from_stop_id=KJ10&to_stop_id=KJ15&route_id=KJ&rider_category=adult&fare_media=cashless");
+  assert.equal(odRes.status, 200);
+  const odBody = await odRes.json();
+  assert.equal(odBody.source, "custom");
+  assert.equal(odBody.fares.length, 1);
+  assert.equal(odBody.fares[0].amount, 2.1);
+
+  // Non-existent queried stop returns [] even when network_flat rule exists.
+  const ghostStop = await worker.fetch("/rapid-rail-kl/fares?from_stop_id=GHOST&to_stop_id=KJ15");
+  assert.equal(ghostStop.status, 200);
+  assert.deepEqual((await ghostStop.json()).fares, []);
+
+  // Delete specific rule via amount: null.
+  const delRes = await worker.fetch("/rapid-rail-kl/fares", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
+    body: JSON.stringify({
+      mode: "upsert",
+      fares: [{ from_stop_id: "KJ10", to_stop_id: "KJ15", rider_category: "adult", fare_media: "cashless", amount: null }]
+    })
+  });
+  assert.equal(delRes.status, 200);
+  assert.equal((await delRes.json()).counts.fares_deleted, 1);
+
+  // Re-querying the exact previously-cached filtered URL sees route_flat (1.50) immediately after PUT invalidates cache.
+  const sameUrlAfterDel = await worker.fetch("/rapid-rail-kl/fares?from_stop_id=KJ10&to_stop_id=KJ15&route_id=KJ&rider_category=adult&fare_media=cashless");
+  assert.equal(sameUrlAfterDel.status, 200);
+  const sameUrlBody = await sameUrlAfterDel.json();
+  assert.equal(sameUrlBody.fares.length, 1);
+  assert.equal(sameUrlBody.fares[0].amount, 1.5);
+
+  // After deleting network_od, route_flat (1.50) now wins for adult+cashless on KJ while concession stays 1.20.
+  const afterDel = await worker.fetch("/rapid-rail-kl/fares?from_stop_id=KJ10&to_stop_id=KJ15&route_id=KJ&fare_media=cashless");
+  assert.equal(afterDel.status, 200);
+  const afterDelFares = (await afterDel.json()).fares;
+  assert.equal(afterDelFares.find((f) => f.rider_category.id === "adult").amount, 1.5);
+  assert.equal(afterDelFares.find((f) => f.rider_category.id === "concession").amount, 1.2);
+
+  // Auth & payload limits in env.auth (WORKER_FARES_MAX_BYTES=512).
+  const authServer = createTestHarness({
+    workers: [{ configPath: "./test/worker/wrangler.jsonc", env: "auth" }]
+  });
+  try {
+    await authServer.listen();
+    const authWorker = authServer.getWorker("my-gtfs-worker-test-auth");
+    await authWorker.applyD1Migrations("DB_RAPID_RAIL_KL");
+    const unauth = await authWorker.fetch("/rapid-rail-kl/fares", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fares: [{ amount: 1.0 }] })
+    });
+    assert.equal(unauth.status, 401);
+
+    const tooLarge = await authWorker.fetch("/rapid-rail-kl/fares", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Admin-Key": "test-secret" },
+      body: JSON.stringify({ fares: Array.from({ length: 30 }, (_, i) => ({ route_id: `R${i}`, amount: 1.0 })) })
+    });
+    assert.equal(tooLarge.status, 413);
+  } finally {
+    await authServer.close();
+  }
+});

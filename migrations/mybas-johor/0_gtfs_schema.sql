@@ -120,7 +120,7 @@ CREATE TABLE IF NOT EXISTS fare_leg_rules (
   from_area_id TEXT NOT NULL DEFAULT '',
   to_area_id TEXT NOT NULL DEFAULT '',
   fare_product_id TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (leg_group_id, from_area_id, to_area_id, fare_product_id)
+  PRIMARY KEY (from_area_id, to_area_id, fare_product_id, leg_group_id)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS fare_media (fare_media_id TEXT PRIMARY KEY, fare_media_name TEXT, fare_media_type INTEGER) WITHOUT ROWID;
@@ -141,7 +141,7 @@ CREATE TABLE IF NOT EXISTS rider_categories (rider_category_id TEXT PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS stop_areas (
   area_id TEXT,
   stop_id TEXT,
-  PRIMARY KEY (area_id, stop_id)
+  PRIMARY KEY (stop_id, area_id)
   -- FOREIGN KEY (area_id) REFERENCES areas(area_id),
   -- FOREIGN KEY (stop_id) REFERENCES stops(stop_id)
 ) WITHOUT ROWID;

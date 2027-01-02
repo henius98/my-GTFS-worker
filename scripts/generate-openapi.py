@@ -124,6 +124,8 @@ def load_worker_vars() -> dict[str, str]:
     "WORKER_DEFAULT_TIMEZONE": "Asia/Kuala_Lumpur",
     "WORKER_SCHEDULE_MAX_BYTES": "1048576",
     "WORKER_SCHEDULE_MAX_ROWS": "5000",
+    "WORKER_FARES_MAX_BYTES": "1048576",
+    "WORKER_FARES_MAX_ROWS": "10000",
   }
   wrangler_path = ROOT / "wrangler.toml"
   if wrangler_path.exists():
@@ -157,6 +159,7 @@ def build_openapi_spec() -> dict[str, Any]:
   provider_tables = load_provider_tables(providers)
   busyness_providers = [provider for provider, tables in provider_tables.items() if "station_busyness" in tables or "segment_busyness" in tables]
   route_adjustment_providers = [provider for provider, tables in provider_tables.items() if "route_time_adjustments" in tables]
+  custom_fares_providers = [provider for provider, tables in provider_tables.items() if "custom_fares" in tables]
   all_tables = sorted({table for tables in provider_tables.values() for table in tables})
   worker_vars = load_worker_vars()
 
@@ -167,6 +170,8 @@ def build_openapi_spec() -> dict[str, Any]:
   default_timezone = worker_vars["WORKER_DEFAULT_TIMEZONE"]
   schedule_max_bytes = int(worker_vars["WORKER_SCHEDULE_MAX_BYTES"])
   schedule_max_rows = int(worker_vars["WORKER_SCHEDULE_MAX_ROWS"])
+  fares_max_bytes = int(worker_vars["WORKER_FARES_MAX_BYTES"])
+  fares_max_rows = int(worker_vars["WORKER_FARES_MAX_ROWS"])
 
   fallback_prod_url = load_bruno_base_url(
     ROOT / "bruno" / "environments" / "Production.bru",
@@ -251,6 +256,7 @@ def build_openapi_spec() -> dict[str, Any]:
       {"name": "SQL", "description": "Admin-protected read-only SQL queries."},
       {"name": "Schedule", "description": "Admin-protected manual timetable uploads."},
       {"name": "Map", "description": "GeoJSON transit network routes and stops."},
+      {"name": "Fares", "description": "Normalized transit fare lookups and admin custom fare uploads."},
       {"name": "Route Adjustments", "description": "Customizable per-route stop-time adjustments."},
       {"name": "Busyness", "description": "Pre-aggregated daily station ridership and busyness profiles."},
     ],
@@ -1015,6 +1021,225 @@ def build_openapi_spec() -> dict[str, Any]:
           },
         },
       },
+      "/{provider}/fares": {
+        "parameters": [{"$ref": "#/components/parameters/Provider"}],
+        "get": {
+          "tags": ["Fares"],
+          "operationId": "getProviderFares",
+          "summary": "Query direct single-leg or single-route fares for a provider",
+          "description": (
+            "Returns normalized fares across GTFS Fares v2 (`mybas-johor`), manual timetables (`intercity-bus`), "
+            "and custom fare tables (`ktmb`, `rapid-rail-kl`, `rapid-bus-kl`, `rapid-bus-mrtfeeder`, `rapid-bus-penang`).\n\n"
+            "For `gtfs_v2` providers (`mybas-johor`), at least one of `from_stop_id`, `to_stop_id`, or `route_id` is required. "
+            f"Results are bounded by `WORKER_SQL_MAX_ROWS` ({sql_max_rows}) and edge-cached for `WORKER_API_CACHE_TTL_SECONDS` ({api_cache_ttl}s)."
+          ),
+          "parameters": [
+            {
+              "name": "from_stop_id",
+              "in": "query",
+              "required": False,
+              "description": "Comma-separated origin `stop_id` values (up to 50).",
+              "schema": {"type": "string", "minLength": 1},
+              "example": "KJ10",
+            },
+            {
+              "name": "to_stop_id",
+              "in": "query",
+              "required": False,
+              "description": "Comma-separated destination `stop_id` values (up to 50).",
+              "schema": {"type": "string", "minLength": 1},
+              "example": "KJ15",
+            },
+            {
+              "name": "route_id",
+              "in": "query",
+              "required": False,
+              "description": f"Comma-separated `route_id` values (up to `WORKER_MAP_MAX_ROUTES`, currently {map_max_routes}).",
+              "schema": {"type": "string", "minLength": 1},
+              "example": "J33CWLMYJB",
+            },
+            {
+              "name": "rider_category",
+              "in": "query",
+              "required": False,
+              "description": "Comma-separated rider category IDs matched case-insensitively (e.g. `adult,concession`).",
+              "schema": {"type": "string", "minLength": 1},
+              "example": "adult",
+            },
+            {
+              "name": "fare_media",
+              "in": "query",
+              "required": False,
+              "description": "Comma-separated fare media IDs matched case-insensitively (e.g. `cash,cashless`).",
+              "schema": {"type": "string", "minLength": 1},
+              "example": "cashless",
+            },
+            {
+              "name": "operator_id",
+              "in": "query",
+              "required": False,
+              "description": "Filter by operator identifier (supported only on manual timetable providers such as `intercity-bus`).",
+              "schema": {"type": "string", "minLength": 1},
+            },
+            {
+              "name": "date",
+              "in": "query",
+              "required": False,
+              "description": "Active service date (`YYYY-MM-DD` or `YYYYMMDD`, supported only on manual timetable providers such as `intercity-bus`).",
+              "schema": {"type": "string"},
+            },
+          ],
+          "responses": {
+            "200": {
+              "description": "Normalized fare entries (empty array when valid filters match no fares).",
+              "headers": {
+                "Access-Control-Allow-Origin": cors_header_ref,
+                "Cache-Control": cache_control_ref,
+              },
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/FaresResponse"}
+                }
+              },
+            },
+            "400": {"$ref": "#/components/responses/BadRequestJson"},
+            "404": {
+              "description": "Provider does not exist, DB is unavailable, or schema lacks fare tables.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                }
+              },
+            },
+            "405": {
+              "description": "Method not allowed. Only `GET` and `PUT` are accepted.",
+              "headers": {
+                "Access-Control-Allow-Origin": cors_header_ref,
+                "Allow": allow_header_ref,
+              },
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Method not allowed"},
+                }
+              },
+            },
+            "429": {"$ref": "#/components/responses/RateLimitExceeded"},
+            "500": {"$ref": "#/components/responses/InternalServerError"},
+            "503": {
+              "description": "Fare query failed against D1.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Fare data is unavailable"},
+                }
+              },
+            },
+          },
+        },
+        "put": {
+          "tags": ["Fares"],
+          "operationId": "uploadCustomFares",
+          "summary": "Upsert or replace custom fare rules for a provider",
+          "description": (
+            "Admin-protected endpoint for providers with `custom_fares` tables "
+            f"({', '.join(f'`{p}`' for p in custom_fares_providers)}). "
+            "Supports `mode: \"upsert\"` (with optional `clear_route_ids` and `amount: null` rule deletions) and `mode: \"replace\"`. "
+            "Validates non-empty `route_id` and `stop_id` values against live GTFS tables. "
+            f"Enforces `WORKER_FARES_MAX_BYTES` (`{fares_max_bytes}` bytes) and `WORKER_FARES_MAX_ROWS` (`{fares_max_rows}` rows)."
+          ),
+          "security": [
+            {"BearerAuth": []},
+            {"AdminKeyHeader": []},
+          ],
+          "requestBody": {
+            "required": True,
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/CustomFaresUploadRequest"}
+              }
+            },
+          },
+          "responses": {
+            "200": {
+              "description": "Custom fares updated.",
+              "headers": {
+                "Access-Control-Allow-Origin": cors_header_ref,
+                "Cache-Control": cache_control_ref,
+              },
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/CustomFaresUploadResponse"}
+                }
+              },
+            },
+            "400": {"$ref": "#/components/responses/BadRequestJson"},
+            "401": {
+              "description": "Missing or invalid admin key.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Unauthorized"},
+                }
+              },
+            },
+            "403": {
+              "description": "`WORKER_ADMIN_KEY` is not configured or provider does not support custom fare uploads.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                }
+              },
+            },
+            "404": {
+              "description": "Provider does not exist or DB is unavailable.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                }
+              },
+            },
+            "405": {
+              "description": "Method not allowed. Only `GET` and `PUT` are accepted.",
+              "headers": {
+                "Access-Control-Allow-Origin": cors_header_ref,
+                "Allow": allow_header_ref,
+              },
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                  "example": {"error": "Method not allowed"},
+                }
+              },
+            },
+            "413": {
+              "description": "Payload exceeds `WORKER_FARES_MAX_BYTES` or `WORKER_FARES_MAX_ROWS`.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                }
+              },
+            },
+            "429": {"$ref": "#/components/responses/RateLimitExceeded"},
+            "500": {"$ref": "#/components/responses/InternalServerError"},
+            "503": {
+              "description": "Route or stop validation query failed.",
+              "headers": {"Access-Control-Allow-Origin": cors_header_ref},
+              "content": {
+                "application/json": {
+                  "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+                }
+              },
+            },
+          },
+        },
+      },
     },
     "components": {
       "securitySchemes": {
@@ -1722,6 +1947,128 @@ def build_openapi_spec() -> dict[str, Any]:
               },
               "example": {"KJ": 60, "AG": -30},
             }
+          },
+        },
+        "FareRiderCategory": {
+          "type": "object",
+          "required": ["id", "name", "is_default"],
+          "additionalProperties": False,
+          "properties": {
+            "id": {"type": "string"},
+            "name": {"type": ["string", "null"]},
+            "is_default": {"type": "boolean"},
+          },
+        },
+        "FareMedia": {
+          "type": "object",
+          "required": ["id", "name", "type"],
+          "additionalProperties": False,
+          "properties": {
+            "id": {"type": "string"},
+            "name": {"type": ["string", "null"]},
+            "type": {"type": ["integer", "null"], "minimum": 0, "maximum": 4},
+          },
+        },
+        "FareItem": {
+          "type": "object",
+          "required": ["route_id", "from_stop_id", "to_stop_id", "amount", "currency"],
+          "additionalProperties": False,
+          "properties": {
+            "operator_id": {"type": "string"},
+            "route_id": {"type": ["string", "null"]},
+            "from_stop_id": {"type": ["string", "null"]},
+            "to_stop_id": {"type": ["string", "null"]},
+            "amount": {"type": "number", "minimum": 0},
+            "currency": {"type": "string"},
+            "rider_category": {"$ref": "#/components/schemas/FareRiderCategory"},
+            "fare_media": {"$ref": "#/components/schemas/FareMedia"},
+            "bus_type": {"type": "string"},
+          },
+        },
+        "FaresResponse": {
+          "type": "object",
+          "required": ["provider", "source", "fares"],
+          "additionalProperties": False,
+          "properties": {
+            "provider": {"type": "string"},
+            "source": {"type": "string", "enum": ["gtfs_v2", "timetable", "custom"]},
+            "fares": {
+              "type": "array",
+              "items": {"$ref": "#/components/schemas/FareItem"},
+            },
+          },
+        },
+        "CustomFaresUploadRequest": {
+          "type": "object",
+          "additionalProperties": False,
+          "properties": {
+            "mode": {"type": "string", "enum": ["upsert", "replace"], "default": "upsert"},
+            "currency": {"type": ["string", "null"], "default": "MYR"},
+            "clear_route_ids": {"type": "array", "items": {"type": "string"}},
+            "rider_categories": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id"],
+                "additionalProperties": False,
+                "properties": {
+                  "id": {"type": "string", "minLength": 1},
+                  "name": {"type": ["string", "null"]},
+                  "is_default": {"type": "boolean", "default": False},
+                },
+              },
+            },
+            "fare_media": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id"],
+                "additionalProperties": False,
+                "properties": {
+                  "id": {"type": "string", "minLength": 1},
+                  "name": {"type": ["string", "null"]},
+                  "type": {"type": ["integer", "null"], "minimum": 0, "maximum": 4},
+                },
+              },
+            },
+            "fares": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                  "route_id": {"type": ["string", "null"]},
+                  "from_stop_id": {"type": ["string", "null"]},
+                  "to_stop_id": {"type": ["string", "null"]},
+                  "rider_category": {"type": ["string", "null"]},
+                  "fare_media": {"type": ["string", "null"]},
+                  "amount": {"type": ["number", "null"], "minimum": 0},
+                  "currency": {"type": ["string", "null"]},
+                },
+              },
+            },
+          },
+        },
+        "CustomFaresUploadCounts": {
+          "type": "object",
+          "required": ["rider_categories_upserted", "fare_media_upserted", "fares_upserted", "fares_deleted", "routes_cleared"],
+          "additionalProperties": False,
+          "properties": {
+            "rider_categories_upserted": {"type": "integer", "minimum": 0},
+            "fare_media_upserted": {"type": "integer", "minimum": 0},
+            "fares_upserted": {"type": "integer", "minimum": 0},
+            "fares_deleted": {"type": "integer", "minimum": 0},
+            "routes_cleared": {"type": "integer", "minimum": 0},
+          },
+        },
+        "CustomFaresUploadResponse": {
+          "type": "object",
+          "required": ["provider", "mode", "counts"],
+          "additionalProperties": False,
+          "properties": {
+            "provider": {"type": "string"},
+            "mode": {"type": "string", "enum": ["upsert", "replace"]},
+            "counts": {"$ref": "#/components/schemas/CustomFaresUploadCounts"},
           },
         },
       },

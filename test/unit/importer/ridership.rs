@@ -436,6 +436,7 @@ async fn sync_provider_ridership_stages_swaps_both_tables_and_skips_on_304() -> 
     static_url: "https://example.invalid/".to_owned(),
     static_provider: "prasarana?category=rapid-rail-kl".to_owned(),
     ridership_url: Some("https://example.invalid/prasarana_explorer.parquet".to_owned()),
+    fares_url: None,
     database_id: "db-rail".to_owned(),
   };
   let runtime = test_runtime();

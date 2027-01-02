@@ -7,7 +7,7 @@ use crate::feed::{
 use std::time::Duration;
 
 fn test_rotator(client: D1Client, providers_path: &str, threshold_bytes: u64, max_databases: usize) -> DatabaseRotator {
-  DatabaseRotator::new(client, providers_path, Arc::new(tokio::sync::Mutex::new(())), threshold_bytes, max_databases)
+  DatabaseRotator::new(client, providers_path, Arc::new(tokio::sync::Mutex::new(())), threshold_bytes, max_databases, 512 * 1024)
 }
 
 fn test_runtime_config() -> RuntimeConfig {
@@ -44,6 +44,7 @@ fn test_provider(name: &str, database_id: &str) -> ProviderConfig {
     static_url: "https://example.invalid/".to_owned(),
     static_provider: name.to_owned(),
     ridership_url: None,
+    fares_url: None,
     database_id: database_id.to_owned(),
   }
 }

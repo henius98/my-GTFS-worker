@@ -1,0 +1,20 @@
+meta {
+  name: rapid-rail-kl fares
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/rapid-rail-kl/fares?from_stop_id=KJ10&to_stop_id=KJ15
+  body: none
+  auth: none
+}
+
+params:query {
+  from_stop_id: KJ10
+  to_stop_id: KJ15
+}
+
+headers {
+  Accept: application/json
+}

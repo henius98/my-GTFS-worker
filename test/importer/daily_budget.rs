@@ -445,6 +445,7 @@ fn ktmb_providers() -> ProvidersToml {
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
       ridership_url: None,
+      fares_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
     manual_providers: Vec::new(),

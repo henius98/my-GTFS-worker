@@ -1,5 +1,5 @@
 use crate::config::{ConfigError, ProviderConfig};
-use crate::d1::{D1Client, ROUTE_TIME_ADJUSTMENTS_TABLE};
+use crate::d1::{CUSTOM_FARES_TABLE, D1Client, ROUTE_TIME_ADJUSTMENTS_TABLE};
 use crate::error::ProcessorError;
 use crate::schema::SchemaCatalog;
 use std::fs;
@@ -22,11 +22,19 @@ pub(crate) struct DatabaseRotator {
   database_rotation_lock: Arc<tokio::sync::Mutex<()>>,
   threshold_bytes: u64,
   max_databases: usize,
+  max_statement_payload_bytes: u64,
 }
 
 impl DatabaseRotator {
-  pub(crate) fn new(d1_client: D1Client, providers_path: impl Into<PathBuf>, database_rotation_lock: Arc<tokio::sync::Mutex<()>>, threshold_bytes: u64, max_databases: usize) -> Self {
-    Self { d1_client, providers_path: providers_path.into(), database_rotation_lock, threshold_bytes, max_databases }
+  pub(crate) fn new(
+    d1_client: D1Client,
+    providers_path: impl Into<PathBuf>,
+    database_rotation_lock: Arc<tokio::sync::Mutex<()>>,
+    threshold_bytes: u64,
+    max_databases: usize,
+    max_statement_payload_bytes: u64,
+  ) -> Self {
+    Self { d1_client, providers_path: providers_path.into(), database_rotation_lock, threshold_bytes, max_databases, max_statement_payload_bytes }
   }
 
   pub(crate) async fn rotate_if_needed(&self, provider: &mut ProviderConfig) -> Result<(), ProcessorError> {
@@ -58,6 +66,7 @@ impl DatabaseRotator {
     println!("[{}] Created new database {} with UUID {}", provider.name, new_db_name, new_uuid);
 
     let has_route_time_adjustments = SchemaCatalog::has_table(&provider.name, ROUTE_TIME_ADJUSTMENTS_TABLE);
+    let has_custom_fares = SchemaCatalog::has_table(&provider.name, CUSTOM_FARES_TABLE);
 
     let setup = async {
       println!("[{}] Applying base schema to new database...", provider.name);
@@ -67,6 +76,13 @@ impl DatabaseRotator {
         let copied = self.d1_client.copy_route_time_adjustments(&provider.database_id, &new_uuid).await?;
         if copied > 0 {
           println!("[{}] Preserved {copied} route_time_adjustments row(s) in new database.", provider.name);
+        }
+      }
+
+      if has_custom_fares {
+        let copied = self.d1_client.copy_custom_fares(&provider.name, &provider.database_id, &new_uuid, self.max_statement_payload_bytes).await?;
+        if copied > 0 {
+          println!("[{}] Preserved {copied} custom fare row(s) in new database.", provider.name);
         }
       }
 

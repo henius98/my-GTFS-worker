@@ -78,7 +78,7 @@ pub(super) fn add_minutes_to_time(time: &str, offset_mins: i64) -> Option<String
   Some(format!("{out_hours:02}:{out_minutes:02}:{out_seconds:02}"))
 }
 
-pub(super) fn render_filter_clause(table: &str, has_operator: bool, has_routes: bool, leading_and: bool) -> String {
+pub(crate) fn render_filter_clause(table: &str, has_operator: bool, has_routes: bool, leading_and: bool) -> String {
   let mut conditions = Vec::with_capacity(2);
   let mut param_idx = 1usize;
   if has_operator {

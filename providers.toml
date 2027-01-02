@@ -45,6 +45,7 @@ map_departure_times = true
 static_url = "https://api.data.gov.my/gtfs-static/"
 static_provider = "prasarana?category=rapid-rail-kl"
 ridership_url = "https://storage.data.gov.my/dashboards/prasarana_explorer.parquet"
+fares_url = "https://jp-web.myrapid.com.my/endpoint/geoservice/fares"
 database_id = "2dab4d70-cb49-405b-89a2-82117ca288b8"
 
 [[providers]]

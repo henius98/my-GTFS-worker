@@ -1,15 +1,16 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Weekday};
+use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone};
 use chrono_tz::Tz;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use worker::{Cache, Context, D1PreparedStatement, D1Result, D1Type, Env, Method, Request, Response, Result, Url};
 
 mod sql_render;
-mod timetable;
+pub(crate) mod timetable;
 
+use crate::ServiceDate;
 use crate::database::{self, ProviderDb};
 
 #[derive(Deserialize)]
@@ -182,27 +183,6 @@ fn segments_and_stops_sql(active_services: &str, include_departure_times: bool) 
 
 fn segments_and_stops_by_route_sql(include_departure_times: bool) -> String {
   sql_render::render_segments_and_stops_by_route_sql(SEGMENTS_AND_STOPS_BY_ROUTE_SQL, include_departure_times)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ServiceDate {
-  yyyymmdd: i32,
-  weekday: &'static str,
-}
-
-impl ServiceDate {
-  fn from_naive_date(date: NaiveDate) -> Self {
-    let weekday = match date.weekday() {
-      Weekday::Mon => "monday",
-      Weekday::Tue => "tuesday",
-      Weekday::Wed => "wednesday",
-      Weekday::Thu => "thursday",
-      Weekday::Fri => "friday",
-      Weekday::Sat => "saturday",
-      Weekday::Sun => "sunday",
-    };
-    Self { yyyymmdd: crate::date_to_yyyymmdd(date), weekday }
-  }
 }
 
 #[derive(Debug, PartialEq, Eq)]

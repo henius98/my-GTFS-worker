@@ -147,7 +147,7 @@ def sync_bruno_environments(accounts: list[dict]) -> None:
 
 def sync_provider_scoped_bruno_folders(provider_accounts: dict[str, str], multi_account: bool) -> None:
   url_pattern = re.compile(r"^(\s*url:\s*)\{\{baseUrl(?:_[A-Za-z0-9_]+)?\}\}/([^/\s]+)(/.*)?$", re.MULTILINE)
-  for folder_name in ("Busyness", "Route Adjustments"):
+  for folder_name in ("Busyness", "Route Adjustments", "Fares"):
     folder = ROOT / "bruno" / folder_name
     if not folder.is_dir():
       continue

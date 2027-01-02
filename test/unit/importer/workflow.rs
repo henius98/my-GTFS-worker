@@ -53,6 +53,7 @@ async fn run_import_defers_cleanly_when_daily_budget_is_unavailable() -> Result<
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
       ridership_url: None,
+      fares_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
     manual_providers: Vec::new(),
@@ -89,6 +90,7 @@ async fn run_import_executes_active_provider_skips_inactive_and_releases_daily_b
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-ktmb".to_owned(),
       },
       ProviderConfig {
@@ -98,6 +100,7 @@ async fn run_import_executes_active_provider_skips_inactive_and_releases_daily_b
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "mybas-johor".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-johor".to_owned(),
       },
     ],
@@ -143,6 +146,7 @@ async fn run_import_releases_unused_daily_lease_when_provider_preparation_fails_
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-ktmb".to_owned(),
       },
       ProviderConfig {
@@ -152,6 +156,7 @@ async fn run_import_releases_unused_daily_lease_when_provider_preparation_fails_
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-rail".to_owned(),
       },
     ],
@@ -196,6 +201,7 @@ async fn run_import_releases_only_unspent_budget_after_ambiguous_write_batch_err
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
       ridership_url: None,
+      fares_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
     manual_providers: Vec::new(),
@@ -226,6 +232,7 @@ async fn run_import_with_shutdown_exits_cleanly_before_leasing_or_after_trigger(
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
       ridership_url: None,
+      fares_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
     manual_providers: Vec::new(),
@@ -264,6 +271,7 @@ async fn run_import_redistributes_multi_provider_waves_with_cached_extracted_csv
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-ktmb".to_owned(),
       },
       ProviderConfig {
@@ -273,6 +281,7 @@ async fn run_import_redistributes_multi_provider_waves_with_cached_extracted_csv
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-rail".to_owned(),
       },
     ],
@@ -309,6 +318,7 @@ async fn run_import_soft_duration_limit_drains_and_releases_daily_budget() -> Re
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "ktmb".to_owned(),
       ridership_url: None,
+      fares_url: None,
       database_id: "db-ktmb".to_owned(),
     }],
     manual_providers: Vec::new(),
@@ -416,6 +426,7 @@ async fn run_import_splits_tight_daily_write_budget_fairly_across_multiple_provi
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-ktmb".to_owned(),
       },
       ProviderConfig {
@@ -425,6 +436,7 @@ async fn run_import_splits_tight_daily_write_budget_fairly_across_multiple_provi
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-rail".to_owned(),
       },
     ],
@@ -479,6 +491,7 @@ async fn run_import_defers_ridership_when_gtfs_incomplete_and_reports_ridership_
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "rapid-rail-kl".to_owned(),
       ridership_url: Some("https://example.invalid/ridership.parquet".to_owned()),
+      fares_url: None,
       database_id: "db-rail".to_owned(),
     }],
     manual_providers: Vec::new(),
@@ -577,6 +590,9 @@ database_id = "db-rail-old"
   transport.push_query_response(vec![ok_rows(vec![serde_json::json!({ "Granted": 5_000 })])]); // acquire_daily_budget
   transport.push_query_response(vec![ok_rows(Vec::new()); base_stmt_count]); // execute_schema on rotated DB
   transport.push_query_response(vec![ok_rows(Vec::new())]); // copy_route_time_adjustments (select from old DB)
+  transport.push_query_response(vec![ok_rows(Vec::new())]); // copy_custom_fares: custom_rider_categories
+  transport.push_query_response(vec![ok_rows(Vec::new())]); // copy_custom_fares: custom_fare_media
+  transport.push_query_response(vec![ok_rows(Vec::new())]); // copy_custom_fares: custom_fares
   transport.push_query_response(vec![ok_rows(Vec::new())]); // get_dataset_version
   transport.push_query_response(vec![ok_rows(Vec::new())]); // get_files_progress (GTFS)
   transport.push_query_response(vec![ok_rows(Vec::new()); 3]); // prepare_staging (drop, create, init progress)
@@ -601,6 +617,7 @@ database_id = "db-rail-old"
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-ktmb".to_owned(),
       },
       ProviderConfig {
@@ -610,6 +627,7 @@ database_id = "db-rail-old"
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
         ridership_url: Some("https://example.invalid/ridership.parquet".to_owned()),
+        fares_url: None,
         database_id: "db-rail-old".to_owned(),
       },
     ],
@@ -638,6 +656,7 @@ database_id = "db-rail-old"
       static_url: "https://example.invalid/".to_owned(),
       static_provider: "rapid-rail-kl".to_owned(),
       ridership_url: Some("https://example.invalid/ridership.parquet".to_owned()),
+      fares_url: None,
       database_id: "db-rail".to_owned(),
     }],
     manual_providers: Vec::new(),
@@ -690,6 +709,7 @@ async fn run_import_multi_account_routes_providers_to_separate_accounts_and_isol
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-ktmb-acc1".to_owned(),
       },
       ProviderConfig {
@@ -699,6 +719,7 @@ async fn run_import_multi_account_routes_providers_to_separate_accounts_and_isol
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-rail-acc2".to_owned(),
       },
     ],
@@ -805,6 +826,7 @@ async fn run_import_multi_account_isolates_startup_account_errors_and_releases_l
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-ktmb-acc1".to_owned(),
       },
       ProviderConfig {
@@ -814,6 +836,7 @@ async fn run_import_multi_account_isolates_startup_account_errors_and_releases_l
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: String::new(),
       },
       ProviderConfig {
@@ -823,6 +846,7 @@ async fn run_import_multi_account_isolates_startup_account_errors_and_releases_l
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-bus-kl".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-bus-acc2".to_owned(),
       },
       ProviderConfig {
@@ -832,6 +856,7 @@ async fn run_import_multi_account_isolates_startup_account_errors_and_releases_l
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "mybas-johor".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-johor-acc3".to_owned(),
       },
     ],
@@ -870,6 +895,7 @@ async fn run_import_multi_account_isolates_startup_account_errors_and_releases_l
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "ktmb".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-ktmb-acc1".to_owned(),
       },
       ProviderConfig {
@@ -879,6 +905,7 @@ async fn run_import_multi_account_isolates_startup_account_errors_and_releases_l
         static_url: "https://example.invalid/".to_owned(),
         static_provider: "rapid-rail-kl".to_owned(),
         ridership_url: None,
+        fares_url: None,
         database_id: "db-rail-acc2".to_owned(),
       },
     ],

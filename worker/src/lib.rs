@@ -7,6 +7,7 @@ mod auth;
 mod busyness;
 mod data;
 mod database;
+mod fares;
 mod map;
 mod route_adjustments;
 mod schedule;
@@ -18,7 +19,7 @@ use std::collections::BTreeSet;
 use std::error::Error as StdError;
 use std::str::FromStr;
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc, Weekday};
 use chrono_tz::Tz;
 use futures_util::future::join_all;
 use serde_json::json;
@@ -163,6 +164,27 @@ pub(crate) fn date_to_yyyymmdd(date: NaiveDate) -> i32 {
   date.year() * 10_000 + (date.month() as i32) * 100 + (date.day() as i32)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ServiceDate {
+  pub(crate) yyyymmdd: i32,
+  pub(crate) weekday: &'static str,
+}
+
+impl ServiceDate {
+  pub(crate) fn from_naive_date(date: NaiveDate) -> Self {
+    let weekday = match date.weekday() {
+      Weekday::Mon => "monday",
+      Weekday::Tue => "tuesday",
+      Weekday::Wed => "wednesday",
+      Weekday::Thu => "thursday",
+      Weekday::Fri => "friday",
+      Weekday::Sat => "saturday",
+      Weekday::Sun => "sunday",
+    };
+    Self { yyyymmdd: date_to_yyyymmdd(date), weekday }
+  }
+}
+
 pub(crate) fn current_time(env: &Env) -> Result<DateTime<Utc>> {
   env
     .var("WORKER_TEST_NOW")
@@ -206,6 +228,14 @@ pub(crate) fn schedule_max_rows(env: &Env) -> Result<usize> {
   parse_required_var(env, "WORKER_SCHEDULE_MAX_ROWS", |raw| parse_int_in_range(raw, 1, usize::MAX), "must be a positive integer")
 }
 
+pub(crate) fn fares_max_bytes(env: &Env) -> Result<usize> {
+  parse_required_var(env, "WORKER_FARES_MAX_BYTES", |raw| parse_int_in_range(raw, 1, usize::MAX), "must be a positive integer")
+}
+
+pub(crate) fn fares_max_rows(env: &Env) -> Result<usize> {
+  parse_required_var(env, "WORKER_FARES_MAX_ROWS", |raw| parse_int_in_range(raw, 1, usize::MAX), "must be a positive integer")
+}
+
 #[event(fetch)]
 pub async fn fetch_route(mut req: Request, env: Env, ctx: Context) -> Result<Response> {
   console_error_panic_hook::set_once();
@@ -228,7 +258,7 @@ pub async fn fetch_route(mut req: Request, env: Env, ctx: Context) -> Result<Res
     let cache_tag = if req.method() == Method::Get
       && let (Some(provider), Some(route)) = (seg0, seg1)
       && !provider.is_empty()
-      && matches!(route, "status" | "busyness" | "map" | "route-adjustments" | "data")
+      && matches!(route, "status" | "busyness" | "map" | "route-adjustments" | "fares" | "data")
     {
       let p = provider.to_ascii_lowercase();
       Some(format!("{p},{p}:{route}"))
@@ -240,6 +270,7 @@ pub async fn fetch_route(mut req: Request, env: Env, ctx: Context) -> Result<Res
       (Some(provider), Some("busyness"), None, None) => busyness::handle(&req, &env, ctx, &url, provider).await,
       (Some(provider), Some("map"), None, None) => map::handle(&req, &env, ctx, &url, provider).await,
       (Some(provider), Some("route-adjustments"), None, None) => route_adjustments::handle(&mut req, &env, ctx, &url, provider).await,
+      (Some(provider), Some("fares"), None, None) => fares::handle(&mut req, &env, ctx, &url, provider).await,
       (Some(provider), Some("sql"), None, None) => sql::handle(&mut req, &env, provider).await,
       (Some(provider), Some("schedule"), None, None) => schedule::handle(&mut req, &env, ctx, &url, provider).await,
       (Some(provider), Some("data"), Some(table_name), None) => data::handle(&req, &env, &url, provider, table_name).await,

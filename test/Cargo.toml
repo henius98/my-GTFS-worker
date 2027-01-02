@@ -23,6 +23,10 @@ path = "worker/map_sql.rs"
 name = "route_adjustments_sql"
 path = "worker/route_adjustments_sql.rs"
 
+[[test]]
+name = "fares_sql"
+path = "worker/fares_sql.rs"
+
 [[bin]]
 name = "benchmark_json_payload"
 path = "importer/benchmark_json_payload.rs"

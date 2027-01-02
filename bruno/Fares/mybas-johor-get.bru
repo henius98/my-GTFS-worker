@@ -1,0 +1,20 @@
+meta {
+  name: mybas-johor fares
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/mybas-johor/fares?from_stop_id=80000012&to_stop_id=80000371
+  body: none
+  auth: none
+}
+
+params:query {
+  from_stop_id: 80000012
+  to_stop_id: 80000371
+}
+
+headers {
+  Accept: application/json
+}

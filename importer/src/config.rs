@@ -68,6 +68,8 @@ pub struct ProviderConfig {
   pub static_provider: String,
   #[serde(default)]
   pub ridership_url: Option<String>,
+  #[serde(default)]
+  pub fares_url: Option<String>,
   pub database_id: String,
 }
 

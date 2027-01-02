@@ -1,0 +1,36 @@
+meta {
+  name: rapid-rail-kl upload custom fares
+  type: http
+  seq: 3
+}
+
+put {
+  url: {{baseUrl}}/rapid-rail-kl/fares
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-Admin-Key: {{adminKey}}
+}
+
+body:json {
+  {
+    "mode": "upsert",
+    "currency": "MYR",
+    "rider_categories": [
+      { "id": "adult", "name": "Adult", "is_default": true },
+      { "id": "concession", "name": "Concession", "is_default": false }
+    ],
+    "fare_media": [
+      { "id": "cashless", "name": "Cashless", "type": 2 },
+      { "id": "cash", "name": "Cash", "type": 0 }
+    ],
+    "fares": [
+      { "from_stop_id": "KJ10", "to_stop_id": "KJ15", "rider_category": "adult", "fare_media": "cash", "amount": 2.40 },
+      { "from_stop_id": "KJ10", "to_stop_id": "KJ15", "rider_category": "adult", "fare_media": "cashless", "amount": 2.10 },
+      { "from_stop_id": "KJ10", "to_stop_id": "KJ15", "rider_category": "concession", "fare_media": "cashless", "amount": 1.20 }
+    ]
+  }
+}

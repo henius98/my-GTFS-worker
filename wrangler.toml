@@ -35,6 +35,8 @@ WORKER_MAP_CACHE_EXPIRE_TIME = "05:00"            # Daily local time (HH:MM in W
 WORKER_DEFAULT_TIMEZONE = "Asia/Kuala_Lumpur"     # Default IANA timezone for Worker date and cache-expiry calculations.
 WORKER_SCHEDULE_MAX_BYTES = "1048576"             # Maximum request payload size in bytes for PUT /<provider>/schedule.
 WORKER_SCHEDULE_MAX_ROWS = "5000"                 # Maximum expanded GTFS rows accepted in one PUT /<provider>/schedule upload.
+WORKER_FARES_MAX_BYTES = "1048576"                # Maximum request payload size in bytes for PUT /<provider>/fares.
+WORKER_FARES_MAX_ROWS = "10000"                   # Maximum rows accepted in one PUT /<provider>/fares upload.
 
 # ─── Provider D1 Databases ──────────────────────────────────────────────────
 # All providers share the same worker, but queries route to the specific D1 database.

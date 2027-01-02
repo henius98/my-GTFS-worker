@@ -1,12 +1,14 @@
-use crate::config::{ConfigError, ProvidersToml, RuntimeConfig};
+use crate::config::{ConfigError, ProviderConfig, ProvidersToml, RuntimeConfig};
 use crate::d1::{D1Client, D1Usage};
 use crate::error::ProcessorError;
+use crate::fares;
 use crate::feed::{FeedFetcher, FeedStore, TempFeedStorage};
 use crate::processor;
 use crate::ridership;
 use crate::rotation::DatabaseRotator;
-use crate::scheduler;
+use crate::scheduler::{self, WaveScheduleSummary};
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{
   Arc,
@@ -224,15 +226,24 @@ pub async fn run_import_multi_account_with_shutdown(
 
   let csv_semaphore = Arc::new(Semaphore::new(runtime.csv_concurrency_limit));
   let temp_storage = Arc::new(TempFeedStorage::new(runtime.max_temp_feed_storage_bytes));
-  let feed_store = FeedStore::new(feed_fetcher, temp_storage, runtime.max_feed_download_bytes, runtime.max_uncompressed_feed_bytes, runtime.max_feed_archive_entries);
+  let feed_store = FeedStore::new(feed_fetcher.clone(), temp_storage, runtime.max_feed_download_bytes, runtime.max_uncompressed_feed_bytes, runtime.max_feed_archive_entries);
   let shared_rotation_lock = Arc::new(tokio::sync::Mutex::new(()));
   let mut rotators = BTreeMap::new();
   for account in &active_accounts {
     if leased_accounts.contains(&account.name)
       && let Some(client) = d1_clients.get(&account.name)
     {
-      rotators
-        .insert(account.name.clone(), DatabaseRotator::new(client.clone(), &providers_path, shared_rotation_lock.clone(), runtime.db_size_threshold_bytes, account.effective_max_databases(&runtime)));
+      rotators.insert(
+        account.name.clone(),
+        DatabaseRotator::new(
+          client.clone(),
+          &providers_path,
+          shared_rotation_lock.clone(),
+          runtime.db_size_threshold_bytes,
+          account.effective_max_databases(&runtime),
+          runtime.max_statement_payload_bytes,
+        ),
+      );
     }
   }
   let mut preparation_tasks = JoinSet::new();
@@ -292,11 +303,15 @@ pub async fn run_import_multi_account_with_shutdown(
 
   let mut prepared = Vec::new();
   let mut ridership_providers = Vec::new();
+  let mut fares_providers = Vec::new();
   while let Some(result) = preparation_tasks.join_next().await {
     match result {
       Ok((_, Ok((resolved_provider, maybe_prepared)))) => {
         if resolved_provider.ridership_url.as_deref().is_some_and(|url| !url.trim().is_empty()) {
-          ridership_providers.push(resolved_provider);
+          ridership_providers.push(resolved_provider.clone());
+        }
+        if resolved_provider.fares_url.as_deref().is_some_and(|url| !url.trim().is_empty()) {
+          fares_providers.push(resolved_provider);
         }
         if let Some(provider) = maybe_prepared {
           prepared.push(provider);
@@ -313,6 +328,7 @@ pub async fn run_import_multi_account_with_shutdown(
     }
   }
   ridership_providers.sort_by(|left, right| left.name.cmp(&right.name));
+  fares_providers.sort_by(|left, right| left.name.cmp(&right.name));
 
   let cache_extracted_csv = prepared.len() > 1;
   let wave_budget_clients = d1_clients.clone();
@@ -345,52 +361,53 @@ pub async fn run_import_multi_account_with_shutdown(
     }
   };
 
-  let mut ridership_has_error = false;
-  let mut ridership_rows_processed = 0_u64;
-  let mut ridership_exhausted_accounts = BTreeSet::new();
-  for provider in &ridership_providers {
-    if shutdown.is_triggered() {
-      break;
-    }
-    if schedule.exhausted_accounts.contains(&provider.account) || ridership_exhausted_accounts.contains(&provider.account) {
-      println!("[{}] Deferring ridership sync: account '{}' write budget exhausted.", provider.name, provider.account);
-      continue;
-    }
-    if schedule.failed_accounts.contains(&provider.account)
-      || schedule.remaining_providers.iter().any(|remaining| remaining.name() == provider.name)
-      || schedule.failed_providers.iter().any(|failed| failed == &provider.name)
-      || schedule.has_join_error
-    {
-      println!("[{}] Deferring ridership sync: GTFS import did not complete swap.", provider.name);
-      continue;
-    }
-    let remaining_workflow_rows = runtime.max_rows_per_workflow.saturating_sub(schedule.total_rows_processed.saturating_add(ridership_rows_processed));
-    if remaining_workflow_rows == 0 {
-      println!("[{}] Deferring ridership sync: workflow logical-row budget exhausted.", provider.name);
-      break;
-    }
-    let Some(client) = d1_clients.get(&provider.account) else {
-      println!("[{}] Missing D1 client for account '{}'", provider.name, provider.account);
-      ridership_has_error = true;
-      continue;
-    };
-    match ridership::sync_provider_ridership(client, &feed_store, provider, &runtime, remaining_workflow_rows, &shutdown).await {
-      Ok(outcome) => {
-        ridership_rows_processed = ridership_rows_processed.saturating_add(outcome.rows_written);
-        if outcome.write_budget_exhausted {
-          ridership_exhausted_accounts.insert(provider.account.clone());
-        }
+  let mut standalone_rows_processed = 0_u64;
+  let mut standalone_exhausted_accounts = BTreeSet::new();
+  let ridership_has_error = run_standalone_sync_phase(
+    "ridership",
+    &ridership_providers,
+    &d1_clients,
+    &schedule,
+    runtime.max_rows_per_workflow,
+    &shutdown,
+    &mut standalone_rows_processed,
+    &mut standalone_exhausted_accounts,
+    |client, provider, remaining_rows| {
+      let feed_store = &feed_store;
+      let runtime = &runtime;
+      let shutdown = &shutdown;
+      async move {
+        let outcome = ridership::sync_provider_ridership(client, feed_store, provider, runtime, remaining_rows, shutdown).await?;
+        Ok((outcome.rows_written, outcome.write_budget_exhausted))
       }
-      Err(error) => {
-        println!("[{}] Error syncing ridership data: {error}", provider.name);
-        ridership_has_error = true;
-      }
-    }
-  }
+    },
+  )
+  .await;
 
-  let total_rows_processed = schedule.total_rows_processed.saturating_add(ridership_rows_processed);
-  let write_budget_exhausted = schedule.write_budget_exhausted || !ridership_exhausted_accounts.is_empty();
-  let has_error = lease_has_error || preparation_has_error || schedule.has_error || ridership_has_error;
+  let fares_has_error = run_standalone_sync_phase(
+    "fares",
+    &fares_providers,
+    &d1_clients,
+    &schedule,
+    runtime.max_rows_per_workflow,
+    &shutdown,
+    &mut standalone_rows_processed,
+    &mut standalone_exhausted_accounts,
+    |client, provider, remaining_rows| {
+      let feed_fetcher = feed_fetcher.clone();
+      let runtime = &runtime;
+      let shutdown = &shutdown;
+      async move {
+        let outcome = fares::sync_provider_fares(client, feed_fetcher, provider, runtime, remaining_rows, shutdown).await?;
+        Ok((outcome.rows_written, outcome.write_budget_exhausted))
+      }
+    },
+  )
+  .await;
+
+  let total_rows_processed = schedule.total_rows_processed.saturating_add(standalone_rows_processed);
+  let write_budget_exhausted = schedule.write_budget_exhausted || !standalone_exhausted_accounts.is_empty();
+  let has_error = lease_has_error || preparation_has_error || schedule.has_error || ridership_has_error || fares_has_error;
   let shutdown_requested = schedule.shutdown_requested || shutdown.is_triggered();
   let incomplete_provider_names = schedule.remaining_providers.iter().map(processor::PreparedProvider::name).collect::<Vec<_>>();
   println!(
@@ -428,6 +445,65 @@ pub async fn run_import_multi_account_with_shutdown(
     waves_executed: schedule.waves_executed,
     usage,
   })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_standalone_sync_phase<'a, F, Fut>(
+  label: &str,
+  providers: &'a [ProviderConfig],
+  d1_clients: &'a BTreeMap<String, D1Client>,
+  schedule: &WaveScheduleSummary<processor::PreparedProvider>,
+  max_rows_per_workflow: u64,
+  shutdown: &ShutdownSignal,
+  standalone_rows_processed: &mut u64,
+  standalone_exhausted_accounts: &mut BTreeSet<String>,
+  mut sync_fn: F,
+) -> bool
+where
+  F: FnMut(&'a D1Client, &'a ProviderConfig, u64) -> Fut,
+  Fut: Future<Output = Result<(u64, bool), ProcessorError>>,
+{
+  let mut has_error = false;
+  for provider in providers {
+    if shutdown.is_triggered() {
+      break;
+    }
+    if schedule.exhausted_accounts.contains(&provider.account) || standalone_exhausted_accounts.contains(&provider.account) {
+      println!("[{}] Deferring {label} sync: account '{}' write budget exhausted.", provider.name, provider.account);
+      continue;
+    }
+    if schedule.failed_accounts.contains(&provider.account)
+      || schedule.remaining_providers.iter().any(|remaining| remaining.name() == provider.name)
+      || schedule.failed_providers.iter().any(|failed| failed == &provider.name)
+      || schedule.has_join_error
+    {
+      println!("[{}] Deferring {label} sync: GTFS import did not complete swap.", provider.name);
+      continue;
+    }
+    let remaining_workflow_rows = max_rows_per_workflow.saturating_sub(schedule.total_rows_processed.saturating_add(*standalone_rows_processed));
+    if remaining_workflow_rows == 0 {
+      println!("[{}] Deferring {label} sync: workflow logical-row budget exhausted.", provider.name);
+      break;
+    }
+    let Some(client) = d1_clients.get(&provider.account) else {
+      println!("[{}] Missing D1 client for account '{}'", provider.name, provider.account);
+      has_error = true;
+      continue;
+    };
+    match sync_fn(client, provider, remaining_workflow_rows).await {
+      Ok((rows_written, write_budget_exhausted)) => {
+        *standalone_rows_processed = standalone_rows_processed.saturating_add(rows_written);
+        if write_budget_exhausted {
+          standalone_exhausted_accounts.insert(provider.account.clone());
+        }
+      }
+      Err(error) => {
+        println!("[{}] Error syncing {label} data: {error}", provider.name);
+        has_error = true;
+      }
+    }
+  }
+  has_error
 }
 
 #[cfg(test)]
